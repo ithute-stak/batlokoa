@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
+from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable, StaffVerificationTemporary
 from .staff_login_routes import (
     COOKIE, CSRF_COOKIE, NO_STORE, _config, _same_origin,
 )
@@ -63,6 +63,8 @@ def owner_context(request: Request, *, require_verified: bool = False):
         else:
             verifier = cfg.verifier
         staff = verifier.verify(record.access_token)
+    except StaffVerificationTemporary:
+        return None, None, fail("STAFF_VERIFICATION_TEMPORARY", 503)
     except StaffVerificationUnavailable:
         return None, None, fail("OWNER_VERIFICATION_REQUIRED" if require_verified
                                 else "UNAUTHENTICATED", 403 if require_verified else 401)
