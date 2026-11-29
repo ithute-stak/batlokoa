@@ -16,6 +16,7 @@ SCHEMAS = (
     "staff_attendance_notification_schema.sql",
     "staff_access_notification_schema.sql",
     "staff_morning_work_roster_schema.sql",
+    "staff_work_shift_schema.sql",
     "staff_morning_reminder_schema.sql",
     "staff_attendance_notification_inbox_schema.sql",
 )
