@@ -246,18 +246,9 @@ def _owner_alert_labels(request, staff, token):
         return rows
 
     employees, branches = {}, {}
-    for item in directory("/api/v1/company-staff/?limit=100", 262144):
-        user = item["user"]
-        identifier = UUID(str(user["id"]))
-        if item.get("user_id") is not None and UUID(str(item["user_id"])) != identifier:
-            raise ValueError("User mismatch")
-        if identifier in employees:
-            raise ValueError("Ambiguous user")
-        person = user.get("person") or {}
-        first, last = person.get("first_name"), person.get("last_name")
-        if any(value is not None and not isinstance(value, str) for value in (first, last)):
-            raise ValueError("Invalid name")
-        employees[identifier] = ((first or "") + " " + (last or "")).strip()[:200] or None
+    for member in _attendance_roster_members(request, staff):
+        if member.active is True:
+            employees[member.user_id] = member.display_name
     for item in directory("/api/v1/branches/?limit=100", 131072):
         identifier = UUID(str(item["id"]))
         if identifier in branches or not isinstance(item["name"], str):
@@ -500,7 +491,8 @@ def _attendance_roster_members(request, staff):
             raise ValueError("Invalid attendance directory membership")
         seen.add(member.user_id)
         result.append(VerifiedStaffIdentity(member.user_id, member.company_id,
-            member.role.upper(), member.active, frozenset()))
+            member.role.upper(), member.active, frozenset(),
+            display_name=member.display_name))
     return result
 
 
@@ -511,7 +503,7 @@ def owner_work_roster_employees(request: Request):
         return denial
     try:
         employees = [
-            {"employee_id": str(member.user_id), "name": None, "role": member.role}
+            {"employee_id": str(member.user_id), "name": member.display_name, "role": member.role}
             for member in _attendance_roster_members(request, staff)
             if member.active is True and member.role in {
                 "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
