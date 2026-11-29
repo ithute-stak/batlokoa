@@ -528,11 +528,47 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
 
   Uri _url(String path) => origin.resolve(path);
 
+  Future<StaffSession?>? _sessionInFlight;
+  int _sessionGeneration = 0;
+
+  void _invalidateSessionRequests() {
+    _sessionGeneration++;
+    _sessionInFlight = null;
+  }
+
   @override
-  Future<StaffSession?> session() async {
+  Future<StaffSession?> session() {
+    final pending = _sessionInFlight;
+    if (pending != null) return pending;
+    final generation = _sessionGeneration;
+    late final Future<StaffSession?> operation;
+    operation = _readSession(generation).whenComplete(() {
+      if (identical(_sessionInFlight, operation)) {
+        _sessionInFlight = null;
+      }
+    });
+    _sessionInFlight = operation;
+    return operation;
+  }
+
+  Future<StaffSession?> _readSession(int generation) async {
     final res = await client.get(_url('/api/v1/staff/session'),
-        headers: {'Accept': 'application/json'});
-    if (res.statusCode == 401 || res.statusCode == 503) return null;
+        headers: {'Accept': 'application/json', 'Cache-Control': 'no-store'});
+    if (generation != _sessionGeneration) {
+      throw StateError('Session changed during verification');
+    }
+    if (res.statusCode == 401) return null;
+    if (res.statusCode == 503) {
+      final Object? body;
+      try {
+        body = jsonDecode(res.body);
+      } on FormatException {
+        throw StateError('Session temporarily unavailable');
+      }
+      if (body is Map<String, dynamic> &&
+          body['code'] == 'STAFF_LOGIN_DISABLED') return null;
+      throw StateError('Session temporarily unavailable');
+    }
     if (res.statusCode != 200) throw StateError('Session unavailable');
     return StaffSession.fromJson(
         jsonDecode(res.body) as Map<String, dynamic>);
@@ -575,6 +611,8 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
     if (otp != null && recoveryCode != null) {
       throw ArgumentError('Select either an authenticator code or recovery code');
     }
+    _invalidateSessionRequests();
+    final generation = _sessionGeneration;
     final res = await client.post(_url('/api/v1/staff/login'),
         headers: {'Content-Type': 'application/json',
                   'Accept': 'application/json',
@@ -587,6 +625,10 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
           if (location != null) 'location': location,
         }));
     if (res.statusCode != 200) throw StateError('Employee sign-in was denied');
+    if (generation != _sessionGeneration) {
+      throw StateError('Session changed during sign-in');
+    }
+    _invalidateSessionRequests();
     // Login response is not sufficient authorization: revalidate via session.
     final verified = await session();
     if (verified == null) throw StateError('Employee session unavailable');
@@ -1751,6 +1793,7 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
     if (csrf == null || csrf.isEmpty) {
       throw StateError('Secure employee sign-out requires CSRF proof');
     }
+    _invalidateSessionRequests();
     final res = await client.post(_url('/api/v1/staff/logout'),
         headers: {
           'Accept': 'application/json',
@@ -1764,5 +1807,6 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
     if (body is! Map<String, dynamic> || body['logged_out'] != true) {
       throw StateError('Employee sign-out was not confirmed');
     }
+    _invalidateSessionRequests();
   }
 }
