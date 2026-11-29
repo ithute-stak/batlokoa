@@ -64,8 +64,12 @@ class LoanHubMorningDirectory:
                 if identifier in seen:
                     raise ValueError("Ambiguous membership")
                 seen.add(identifier)
+                name = row.get("display_name")
+                if name is not None and (not isinstance(name, str) or len(name) > 200):
+                    raise ValueError("Invalid employee display name")
                 result.append(VerifiedStaffIdentity(identifier, self._company,
-                    row["role"], row["active"], frozenset()))
+                    row["role"], row["active"], frozenset(),
+                    display_name=name.strip() or None if name is not None else None))
             return tuple(result)
 
         try:
