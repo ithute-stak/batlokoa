@@ -463,34 +463,12 @@ def owner_set_work_roster(payload: WorkRosterDraft, request: Request):
     if denial is not None:
         return denial
     try:
-        response = call_loanhub(request, method="GET",
-            path="/api/v1/company-staff/?limit=100", token=record.access_token,
-            company_id=staff.company_id)
-        if (response.status_code != 200 or len(response.content)>262144
-                or "application/json" not in response.headers.get("content-type", "").lower()):
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        rows = response.json()
-        if not isinstance(rows, list) or len(rows)>100:
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        matches = []
-        for row in rows:
-            if UUID(str(row["company_id"])) != staff.company_id:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            user = row["user"]
-            user_id = UUID(str(user["id"]))
-            if row.get("user_id") is not None and UUID(str(row["user_id"])) != user_id:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            if user_id == payload.employee_id:
-                matches.append(row)
-        if len(matches) != 1:
+        members = _attendance_roster_members(request, staff)
+        matches = [member for member in members if member.user_id == payload.employee_id]
+        if len(matches) != 1 or not matches[0].active:
             return fail("EMPLOYEE_NOT_VERIFIED", 403)
-        member = matches[0]
-        if member.get("is_active") is not True:
-            return fail("EMPLOYEE_NOT_VERIFIED", 403)
-        # Only the target's verified membership fields are needed by the store.
-        employee = VerifiedStaffIdentity(payload.employee_id, staff.company_id,
-            str(member["role"]).upper(), True, frozenset())
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        employee = matches[0]
+    except (ValueError, TypeError, KeyError, AttributeError):
         return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
     try:
         changed = store.set_day(staff, employee, work_date=payload.work_date,
@@ -506,50 +484,37 @@ def owner_set_work_roster(payload: WorkRosterDraft, request: Request):
                          "scheduled_to_work": payload.scheduled_to_work}, headers=NO_STORE)
 
 
+def _attendance_roster_members(request, staff):
+    directory = getattr(request.app.state, "staff_attendance_employee_directory", None)
+    if directory is None:
+        raise ValueError("Attendance directory unavailable")
+    members = directory.employees(company_id=staff.company_id, limit=100)
+    result, seen = [], set()
+    for member in members:
+        if (not isinstance(member, VerifiedStaffIdentity)
+                or member.company_id != staff.company_id or member.user_id in seen):
+            raise ValueError("Invalid attendance directory membership")
+        seen.add(member.user_id)
+        result.append(VerifiedStaffIdentity(member.user_id, member.company_id,
+            member.role.upper(), member.active, frozenset()))
+    return result
+
+
 @router.get("/api/v1/staff/manage/attendance/work-roster/employees", include_in_schema=False)
 def owner_work_roster_employees(request: Request):
-    _, record, staff, denial = _roster_context(request)
+    _, _, staff, denial = _roster_context(request)
     if denial is not None:
         return denial
     try:
-        response = call_loanhub(request, method="GET",
-            path="/api/v1/company-staff/?limit=100", token=record.access_token,
-            company_id=staff.company_id)
-        if (response.status_code != 200 or len(response.content) > 262144
-                or "application/json" not in response.headers.get("content-type", "").lower()):
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        rows = response.json()
-        if not isinstance(rows, list) or len(rows) >= 100:
-            # A full upstream page may be truncated. Do not imply completeness.
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        seen, employees = set(), []
-        for row in rows:
-            if UUID(str(row["company_id"])) != staff.company_id:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            user = row["user"]
-            identifier = UUID(str(user["id"]))
-            if (identifier in seen or
-                    (row.get("user_id") is not None and UUID(str(row["user_id"])) != identifier)):
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            seen.add(identifier)
-            role = row["role"]
-            if not isinstance(role, str) or type(row.get("is_active")) is not bool:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            role = role.upper()
-            if not row["is_active"] or role not in {
-                    "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
-                    "LOAN_OFFICER", "CREDIT_ANALYST"}:
-                continue
-            person = user.get("person")
-            if person is None:
-                person = {}
-            first, last = person.get("first_name"), person.get("last_name")
-            if any(value is not None and not isinstance(value, str) for value in (first, last)):
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            name = ((first or "") + " " + (last or "")).strip()[:200] or None
-            employees.append({"employee_id": str(identifier), "name": name, "role": role})
+        employees = [
+            {"employee_id": str(member.user_id), "name": None, "role": member.role}
+            for member in _attendance_roster_members(request, staff)
+            if member.active is True and member.role in {
+                "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
+                "LOAN_OFFICER", "CREDIT_ANALYST"}
+        ]
         employees.sort(key=lambda item: item["employee_id"])
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+    except (ValueError, TypeError, KeyError, AttributeError):
         return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
     return JSONResponse({"employees": employees}, headers=NO_STORE)
 
