@@ -318,6 +318,25 @@ class OwnerDailyAttendanceBranch {
       this.openSessions, this.closedSessions, this.recordedSeconds, {this.branchName});
 }
 
+class OwnerPunctualityRow {
+  final String employeeId, status;
+  final String? employeeName;
+  final DateTime? startsAt, endsAt, firstClockIn;
+  final int? graceMinutes, secondsAfterStart;
+  const OwnerPunctualityRow(this.employeeId, this.status, this.employeeName,
+      this.startsAt, this.endsAt, this.firstClockIn, this.graceMinutes, this.secondsAfterStart);
+}
+
+class OwnerPunctualityPage {
+  final List<OwnerPunctualityRow> rows;
+  final String? nextAfter;
+  const OwnerPunctualityPage(this.rows, this.nextAfter);
+}
+
+abstract class OwnerPunctualityGateway {
+  Future<OwnerPunctualityPage> punctuality(String workDate, {String? after, int limit = 50});
+}
+
 abstract class OwnerAttendanceReportGateway {
   Future<List<OwnerDailyAttendanceBranch>> dailyAttendanceSummary(String workDate);
 }
@@ -454,7 +473,7 @@ class DisabledStaffGateway implements StaffGateway {
 
 /// Browser-compatible session gateway. Must be used on the approved HTTPS
 /// Batlokoa origin; never transmit credentials to an arbitrary URL.
-class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway {
+class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway, OwnerPunctualityGateway {
   final http.Client client;
   final Uri origin;
   final String? Function()? csrfToken;
@@ -944,6 +963,70 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
       throw const FormatException('Inconsistent monitoring response');
     }
     return StaffMonitorReceipt(session.id, reading, confirmed, observed, transition);
+  }
+
+  @override
+  Future<OwnerPunctualityPage> punctuality(String workDate, {String? after, int limit = 50}) async {
+    if (!_rosterDate(workDate) || limit < 1 || limit > 100 ||
+        (after != null && !_rosterUuid(after))) throw ArgumentError('Invalid report query');
+    final request = http.Request('GET', _url('/api/v1/staff/manage/attendance/punctuality')
+        .replace(queryParameters: {'work_date': workDate, 'limit': '$limit',
+          if (after != null) 'after': after}))
+      ..followRedirects = false
+      ..headers.addAll({'Accept': 'application/json', 'Cache-Control': 'no-store'});
+    final response = await http.Response.fromStream(await client.send(request));
+    if (response.statusCode != 200 || response.bodyBytes.length > 262144) {
+      throw StateError('Punctuality report unavailable');
+    }
+    final data = jsonDecode(response.body);
+    if (data is! Map<String, dynamic> || data['work_date'] != workDate ||
+        data['rows'] is! List || !data.containsKey('next_after')) {
+      throw const FormatException('Invalid punctuality report');
+    }
+    final raw = data['rows'] as List;
+    if (raw.length > limit) throw const FormatException('Oversized report');
+    final rows = <OwnerPunctualityRow>[];
+    final seen = <String>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic>) throw const FormatException('Invalid report row');
+      final id = row['employee_id'], status = row['status'], name = row['employee_name'];
+      if (id is! String || !_rosterUuid(id) || !seen.add(id) ||
+          status is! String || !const {'on_time', 'late', 'not_started',
+            'pending_clock_in', 'no_recorded_clock_in', 'not_scheduled', 'unknown'}.contains(status) ||
+          (name != null && (name is! String || name.length > 200))) {
+        throw const FormatException('Invalid punctuality fields');
+      }
+      DateTime? timestamp(String key) {
+        final v = row[key];
+        if (v == null) return null;
+        if (v is! String) throw const FormatException('Invalid timestamp');
+        final parsed = DateTime.parse(v);
+        if (!parsed.isUtc) throw const FormatException('Missing timestamp offset');
+        return parsed;
+      }
+      int? number(String key) {
+        final v = row[key];
+        if (v == null) return null;
+        if (v is! int || v < 0) throw const FormatException('Invalid report number');
+        return v;
+      }
+      final grace = number('grace_minutes');
+      if (grace != null && grace > 120) throw const FormatException('Invalid grace');
+      final start = timestamp('starts_at'), end = timestamp('ends_at');
+      final first = timestamp('first_clock_in'), cutoff = timestamp('as_of');
+      final seconds = number('seconds_after_scheduled_start');
+      if (cutoff == null || ((status == 'late' || status == 'on_time') &&
+          (start == null || end == null || first == null || seconds == null || grace == null))) {
+        throw const FormatException('Incomplete report row');
+      }
+      rows.add(OwnerPunctualityRow(id, status, name as String?, start, end, first, grace, seconds));
+    }
+    final cursor = data['next_after'];
+    if (cursor != null && (cursor is! String || !_rosterUuid(cursor) ||
+        rows.length != limit || cursor != rows.last.employeeId || cursor == after)) {
+      throw const FormatException('Invalid report cursor');
+    }
+    return OwnerPunctualityPage(List.unmodifiable(rows), cursor as String?);
   }
 
   @override
