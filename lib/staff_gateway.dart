@@ -368,6 +368,10 @@ abstract class OwnerMonthlyPunctualityGateway {
   Future<OwnerMonthlyPunctualityPage> monthlyPunctuality(String month, {String? after, int limit = 50});
 }
 
+abstract class OwnerMonthlyExportGateway {
+  Future<List<int>> monthlyExport(String month, String format);
+}
+
 abstract class OwnerMonthlyAttendanceGateway {
   Future<OwnerMonthlyAttendancePage> monthlyAttendance(String month, {String? after, int limit = 50});
 }
@@ -508,7 +512,7 @@ class DisabledStaffGateway implements StaffGateway {
 
 /// Browser-compatible session gateway. Must be used on the approved HTTPS
 /// Batlokoa origin; never transmit credentials to an arbitrary URL.
-class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway, OwnerPunctualityGateway, OwnerMonthlyAttendanceGateway, OwnerMonthlyPunctualityGateway {
+class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway, OwnerPunctualityGateway, OwnerMonthlyAttendanceGateway, OwnerMonthlyPunctualityGateway, OwnerMonthlyExportGateway {
   final http.Client client;
   final Uri origin;
   final String? Function()? csrfToken;
@@ -1121,6 +1125,42 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
       throw const FormatException('Invalid monthly punctuality cursor');
     }
     return OwnerMonthlyPunctualityPage(List.unmodifiable(rows), cursor as String?);
+  }
+
+  @override
+  Future<List<int>> monthlyExport(String month, String format) async {
+    if (!_rosterDate(month) || !month.endsWith('-01') ||
+        !const ['pdf', 'xlsx'].contains(format)) {
+      throw ArgumentError('Invalid monthly export query');
+    }
+    final mime = format == 'pdf' ? 'application/pdf'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    final request = http.Request('GET', _url('/api/v1/staff/manage/attendance/monthly-export')
+        .replace(queryParameters: {'month': month, 'format': format}))
+      ..followRedirects = false
+      ..headers.addAll({'Accept': mime, 'Cache-Control': 'no-store'});
+    final response = await client.send(request);
+    const maxBytes = 16 * 1024 * 1024;
+    if (response.statusCode != 200 ||
+        response.headers['content-type']?.split(';').first.trim() != mime ||
+        (response.contentLength ?? 0) > maxBytes) {
+      final subscription = response.stream.listen((_) {});
+      await subscription.cancel();
+      throw StateError('Monthly export unavailable');
+    }
+    final bytes = <int>[];
+    await for (final chunk in response.stream) {
+      if (bytes.length + chunk.length > maxBytes) {
+        throw StateError('Monthly export too large');
+      }
+      bytes.addAll(chunk);
+    }
+    final signature = format == 'pdf' ? const [37, 80, 68, 70, 45] : const [80, 75, 3, 4];
+    if (bytes.length < signature.length ||
+        !List.generate(signature.length, (i) => bytes[i] == signature[i]).every((v) => v)) {
+      throw const FormatException('Invalid monthly export');
+    }
+    return bytes;
   }
 
   @override
