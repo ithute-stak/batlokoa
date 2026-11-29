@@ -147,7 +147,10 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
               label: const Text('Monthly attendance report'),
               onPressed: _busy || !_foreground ? null : () => Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => OwnerMonthlyAttendanceScreen(
-                  gateway: widget.monthlyGateway!))),
+                  gateway: widget.monthlyGateway!,
+                  punctualityGateway: widget.punctualityGateway != null &&
+                      widget.monthlyGateway is OwnerMonthlyPunctualityGateway
+                      ? widget.monthlyGateway as OwnerMonthlyPunctualityGateway : null))),
             ),
           OutlinedButton.icon(onPressed: _busy || !_foreground ? null : _pickDate,
               icon: const Icon(Icons.calendar_today), label: Text(_date)),
