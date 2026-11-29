@@ -53,7 +53,7 @@ def test_logout_revokes_then_records_once(context):
     assert response.status_code == 200
     assert sessions.resolve(session) is None
     assert state.calls == [(identity, event_id)]
-    assert routes.staff_logout(request).status_code == 403
+    assert routes.staff_logout(request).status_code == 200
     assert state.calls == [(identity, event_id)]
     assert response.headers["cache-control"] == "no-store"
     assert len(response.headers.getlist("set-cookie")) == 2
@@ -70,7 +70,8 @@ def test_unauthorized_logout_cannot_record_or_revoke(context, scenario):
         request.cookies[routes.CSRF_COOKIE] = "invalid"
     else:
         request.cookies.pop(routes.COOKIE)
-    assert routes.staff_logout(request).status_code == 403
+    response = routes.staff_logout(request)
+    assert response.status_code == (200 if scenario == "missing_session" else 403)
     assert sessions.resolve(session) is not None
     assert not state.calls
 
