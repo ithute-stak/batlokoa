@@ -455,19 +455,24 @@ def roster_api(owner_inbox, monkeypatch):
     app.state.staff_morning_work_roster_store = store
     app.state.owner_work_roster_enabled = True
     calls, upstream = [], []
-    rows = [{"id": str(uuid4()), "company_id": str(COMPANY),
-             "user": {"id": str(STAFF.user_id)}, "role": "loan_officer",
-             "is_active": True}]
-    def directory(request, **kwargs):
-        upstream.append(kwargs)
-        return httpx.Response(200, json=rows)
+    from backend.app.staff_morning_loanhub_directory import LoanHubMorningDirectory
+    rows = [{"employee_id": str(STAFF.user_id), "company_id": str(COMPANY),
+             "role": "loan_officer", "active": True}]
+    def directory(request):
+        upstream.append(request)
+        assert request.url.path == "/api/v1/integrations/attendance/employees"
+        assert request.headers["Authorization"] == "Bearer " + "d" * 32
+        return httpx.Response(200, json={"company_id": str(COMPANY),
+            "complete": True, "employees": rows})
+    app.state.staff_attendance_employee_directory = LoanHubMorningDirectory(
+        origin="https://directory.test", company_id=COMPANY, token="d" * 32,
+        client=httpx.Client(transport=httpx.MockTransport(directory)))
     def save(actor, employee, **kwargs):
         calls.append((actor, employee, kwargs))
         return True
     def read(actor, **kwargs):
         calls.append((actor, kwargs))
         return {"rows": [], "next_after": None}
-    monkeypatch.setattr(routes, "call_loanhub", directory)
     monkeypatch.setattr(store, "set_day", save)
     monkeypatch.setattr(store, "read_day", read)
     return app, client, owner, identity, calls, upstream, rows
@@ -491,8 +496,8 @@ def test_roster_write_verified_user_not_membership_id(roster_api):
     assert actor == owner
     assert employee.user_id == STAFF.user_id and employee.company_id == COMPANY
     assert kwargs == {"work_date": date(2026, 11, 26), "scheduled_to_work": False}
-    assert upstream[0]["company_id"] == COMPANY
-    assert upstream[0]["token"] == "test-token"
+    assert upstream[0].url.params["company_id"] == str(COMPANY)
+    assert upstream[0].url.params["limit"] == "100"
 
 
 def test_roster_read_scope(roster_api):
@@ -527,19 +532,19 @@ def test_roster_release_and_authorization_gates(roster_api):
 
 
 @pytest.mark.parametrize("change,status", [
-    ("foreign", 503), ("inactive", 403), ("duplicate", 403),
-    ("mismatched_user", 503), ("missing", 403),
+    ("foreign", 503), ("inactive", 403), ("duplicate", 503),
+    ("invalid_employee_id", 503), ("missing", 403),
 ])
 def test_roster_invalid_directory_never_writes(roster_api, change, status):
     _, client, _, _, calls, upstream, rows = roster_api
     if change == "foreign":
         rows[0]["company_id"] = str(uuid4())
     elif change == "inactive":
-        rows[0]["is_active"] = False
+        rows[0]["active"] = False
     elif change == "duplicate":
         rows.append(dict(rows[0]))
-    elif change == "mismatched_user":
-        rows[0]["user_id"] = str(uuid4())
+    elif change == "invalid_employee_id":
+        rows[0]["employee_id"] = "not-a-uuid"
     else:
         rows.clear()
     assert roster_post(client).status_code == status
