@@ -149,6 +149,8 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
         "owner_attendance_inbox_enabled": "BATLOKOA_ATTENDANCE_OWNER_ALERTS",
         "owner_access_inbox_enabled": "BATLOKOA_ATTENDANCE_OWNER_ACCESS",
         "owner_work_roster_enabled": "BATLOKOA_ATTENDANCE_WORK_ROSTER",
+        "owner_attendance_reports_enabled": "BATLOKOA_ATTENDANCE_OWNER_REPORTS",
+        "owner_work_shifts_enabled": "BATLOKOA_ATTENDANCE_WORK_SHIFTS",
         "staff_attendance_receiver_enabled": "BATLOKOA_ATTENDANCE_RECEIVER",
         "staff_attendance_inbox_enabled": "BATLOKOA_ATTENDANCE_INBOX",
     }
@@ -158,7 +160,12 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
         if value not in {"true", "false"}:
             raise ValueError("Invalid attendance release flag")
         values[attr] = value == "true"
+    if values["owner_work_shifts_enabled"] and not values["owner_work_roster_enabled"]:
+        raise ValueError("Work shifts require the explicit work roster release")
     state = app.state
+    if values["owner_work_shifts_enabled"]:
+        from .staff_work_shift_store import WorkShiftStore
+        state.staff_work_shift_store = WorkShiftStore(connect)
     if values["staff_attendance_receiver_enabled"] or values["staff_attendance_inbox_enabled"]:
         directory_token = env.get("BATLOKOA_ATTENDANCE_DIRECTORY_TOKEN", "")
         relay_token = env.get("BATLOKOA_ATTENDANCE_RECEIVER_TOKEN", "")
