@@ -167,6 +167,8 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     if (!canViewAttendanceReports || widget.busy || !_foreground) return;
     open(OwnerAttendanceReportScreen(
       gateway: widget.gateway as OwnerAttendanceReportGateway,
+      monthlyGateway: widget.gateway is OwnerMonthlyAttendanceGateway
+          ? widget.gateway as OwnerMonthlyAttendanceGateway : null,
       punctualityGateway: const bool.fromEnvironment('OWNER_WORK_SHIFTS_ENABLED') &&
           widget.gateway is OwnerPunctualityGateway
           ? widget.gateway as OwnerPunctualityGateway : null,
