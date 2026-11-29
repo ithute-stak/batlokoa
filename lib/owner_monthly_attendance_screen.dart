@@ -1,0 +1,158 @@
+import 'package:flutter/material.dart';
+import 'bfs_responsive.dart';
+import 'staff_gateway.dart';
+
+class OwnerMonthlyAttendanceScreen extends StatefulWidget {
+  final OwnerMonthlyAttendanceGateway gateway;
+  const OwnerMonthlyAttendanceScreen({super.key, required this.gateway});
+
+  @override
+  State<OwnerMonthlyAttendanceScreen> createState() => _OwnerMonthlyAttendanceScreenState();
+}
+
+class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScreen>
+    with WidgetsBindingObserver {
+  static DateTime _currentMonth() {
+    final now = DateTime.now().toUtc().add(const Duration(hours: 2));
+    return DateTime(now.year, now.month);
+  }
+
+  DateTime _month = _currentMonth();
+  List<OwnerMonthlyAttendanceRow> _rows = [];
+  bool _busy = false, _failed = false, _foreground = true;
+  int _generation = 0;
+  String get _monthKey => _month.toIso8601String().substring(0, 10);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
+    if (_foreground) _load();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    _generation++;
+    setState(() {
+      _foreground = state == AppLifecycleState.resumed;
+      _rows = [];
+      _busy = false;
+      _failed = false;
+    });
+    if (_foreground && ModalRoute.of(context)?.isCurrent == true) _load();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_busy || !_foreground) return;
+    final generation = ++_generation;
+    final month = _monthKey;
+    setState(() { _busy = true; _failed = false; _rows = []; });
+    try {
+      final rows = <OwnerMonthlyAttendanceRow>[];
+      final seen = <String>{}, cursors = <String>{};
+      String? cursor;
+      for (var i = 0; i < 100; i++) {
+        final page = await widget.gateway.monthlyAttendance(month, after: cursor, limit: 100);
+        if (!mounted || generation != _generation) return;
+        for (final row in page.rows) {
+          if (!seen.add(row.employeeId)) throw StateError('Duplicate employee');
+          rows.add(row);
+        }
+        cursor = page.nextAfter;
+        if (cursor == null) break;
+        if (!cursors.add(cursor) || i == 99) throw StateError('Incomplete monthly report');
+      }
+      if (mounted && generation == _generation) setState(() => _rows = rows);
+    } catch (_) {
+      if (mounted && generation == _generation) {
+        setState(() { _failed = true; _rows = []; });
+      }
+    } finally {
+      if (mounted && generation == _generation) setState(() => _busy = false);
+    }
+  }
+
+  void _changeMonth(int offset) {
+    if (_busy || !_foreground) return;
+    final selected = DateTime(_month.year, _month.month + offset);
+    if (selected.isAfter(_currentMonth()) || selected.isBefore(DateTime(2020))) return;
+    setState(() => _month = selected);
+    _load();
+  }
+
+  String _duration(int seconds) => '${seconds ~/ 3600}h ${(seconds ~/ 60) % 60}m';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final total = _rows.fold<int>(0, (sum, row) => sum + row.recordedSeconds);
+    final open = _rows.fold<int>(0, (sum, row) => sum + row.openSessions);
+    final closed = _rows.fold<int>(0, (sum, row) => sum + row.closedSessions);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Monthly attendance'), actions: [
+        IconButton(tooltip: 'Refresh monthly report', icon: const Icon(Icons.refresh),
+          onPressed: _busy || !_foreground ? null : _load),
+      ]),
+      body: SafeArea(child: Center(child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1200),
+        child: ListView(padding: BfsResponsive.pagePadding(context), children: [
+          Text('Monthly attendance overview', style: theme.textTheme.headlineSmall),
+          const Text('Lesotho calendar month. Completed session duration only; not payroll hours. Employees without records are not counted as absent.'),
+          const SizedBox(height: 12),
+          Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8, children: [
+              IconButton(tooltip: 'Previous month', icon: const Icon(Icons.chevron_left),
+                onPressed: _busy || !_foreground || !_month.isAfter(DateTime(2020)) ? null : () => _changeMonth(-1)),
+              Text(MaterialLocalizations.of(context).formatMonthYear(_month),
+                style: theme.textTheme.titleLarge),
+              IconButton(tooltip: 'Next month', icon: const Icon(Icons.chevron_right),
+                onPressed: _busy || !_foreground || !_month.isBefore(_currentMonth()) ? null : () => _changeMonth(1)),
+            ]),
+          if (_busy) const LinearProgressIndicator(),
+          if (_failed) const Text('Monthly report unavailable or access denied. Refresh to retry.'),
+          if (!_busy && !_failed && _foreground) ...[
+            const SizedBox(height: 16),
+            LayoutBuilder(builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 800 ? 4 : constraints.maxWidth >= 400 ? 2 : 1;
+              final width = (constraints.maxWidth - (columns - 1) * 12) / columns;
+              Widget metric(String label, String value) => SizedBox(width: width,
+                child: Card(margin: EdgeInsets.zero, child: Padding(padding: const EdgeInsets.all(16),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(label),
+                    Text(value, style: theme.textTheme.titleLarge?.copyWith(color: theme.colorScheme.primary)),
+                  ]))));
+              return Wrap(spacing: 12, runSpacing: 12, children: [
+                metric('Employees with records', '${_rows.length}'),
+                metric('Recorded duration', _duration(total)),
+                metric('Completed sessions', '$closed'),
+                metric('Open sessions', '$open'),
+              ]);
+            }),
+            const SizedBox(height: 16),
+            if (_rows.isEmpty) const Text('No attendance records for this month.'),
+            for (final row in _rows)
+              Card(child: Padding(padding: const EdgeInsets.all(16),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(row.employeeName ?? 'Unknown employee (ID: ${row.employeeId})',
+                    style: theme.textTheme.titleMedium),
+                  Text('Recorded duration: ${_duration(row.recordedSeconds)}'),
+                  Text('Completed sessions: ${row.closedSessions}'),
+                  Text('Open sessions: ${row.openSessions}'),
+                  Text('Branches with records: ${row.branchesWithRecords}'),
+                ]))),
+          ],
+        ]),
+      ))),
+    );
+  }
+}
