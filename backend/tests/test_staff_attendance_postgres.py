@@ -37,7 +37,8 @@ def environment():
                 for name in ("staff_branch_location_schema.sql", "staff_attendance_schema.sql",
                              "staff_attendance_monitor_schema.sql", "staff_attendance_notification_schema.sql",
                              "staff_attendance_access_events_schema.sql", "staff_access_notification_schema.sql",
-                             "staff_morning_work_roster_schema.sql", "staff_morning_reminder_schema.sql",
+                             "staff_morning_work_roster_schema.sql", "staff_work_shift_schema.sql",
+                             "staff_morning_reminder_schema.sql",
                              "staff_attendance_notification_inbox_schema.sql"):
                     conn.execute(Path("backend/app", name).read_text())
             company, branch_id = uuid4(), uuid4()
@@ -621,7 +622,10 @@ def test_runtime_grants_effective_privileges(environment):
                     (event_id,company_id,employee_id,event_type)
                     VALUES (%s,%s,%s,'staff_logged_out')""", (uuid4(),staff.company_id,staff.user_id))
                 assert conn.execute("SELECT count(*) FROM staff_attendance_access_events").fetchone()[0] == 1
-                for statement in ("DELETE FROM staff_attendance_access_events",
+                assert conn.execute("SELECT count(*) FROM staff_work_shifts").fetchone()[0] == 0
+                for statement in ("DELETE FROM staff_work_shifts",
+                                  "UPDATE staff_work_shifts SET employee_id=employee_id",
+                                  "DELETE FROM staff_attendance_access_events",
                                   "UPDATE staff_branch_location_history SET radius_m=10",
                                   "UPDATE staff_attendance_notification_delivery SET state='dead'"):
                     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -633,6 +637,7 @@ def test_runtime_grants_effective_privileges(environment):
                 for statement in ("DELETE FROM staff_attendance_access_events",
                                   "SELECT * FROM staff_branch_location_history",
                                   "UPDATE staff_attendance_sessions SET clocked_out_at=clock_timestamp()",
+                                  "SELECT * FROM staff_work_shifts",
                                   "SELECT * FROM staff_attendance_notification_inbox"):
                     with pytest.raises(psycopg.errors.InsufficientPrivilege):
                         with conn.transaction():
