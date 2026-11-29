@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.staff_attendance_reporting_policy import classify_attendance
+from backend.app.staff_attendance_reporting_policy import classify_attendance
 
 
 START = datetime(2026, 11, 28, 6, tzinfo=timezone.utc)
