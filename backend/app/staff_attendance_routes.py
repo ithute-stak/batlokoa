@@ -839,3 +839,79 @@ def owner_monthly_punctuality_report(request: Request, month: date,
             for row in result["rows"]:
                 row["employee_name"] = None
     return JSONResponse(result, headers=NO_STORE)
+
+@router.get("/api/v1/staff/manage/attendance/monthly-export", include_in_schema=False)
+def owner_monthly_export(request: Request, month: date,
+                         format: Literal["pdf", "xlsx"] = "pdf"):
+    from fastapi.responses import Response
+    from .staff_attendance_export import MAX_EMPLOYEES, render_monthly_export
+
+    cfg = _config(request)
+    state = request.app.state
+    store = getattr(state, "staff_attendance_store", None)
+    if (cfg is None or not isinstance(store, AttendanceStore)
+            or getattr(state, "staff_attendance_enabled", False) is not True
+            or getattr(state, "owner_attendance_reports_enabled", False) is not True):
+        return fail("ATTENDANCE_REPORT_DISABLED", 503)
+    if not safe_staff_read_origin(request, cfg.public_origin):
+        return fail("FORBIDDEN_ORIGIN", 403)
+    record, staff, denial = owner_context(request, require_verified=True)
+    if denial is not None:
+        return denial
+    if month.day != 1 or month > datetime.now(LESOTHO).date():
+        return fail("INVALID_REPORT_DATE", 422)
+
+    def collect(fetch):
+        rows, seen, cursors = [], set(), set()
+        cursor = None
+        while True:
+            page = fetch(staff, month=month, after=cursor, limit=100)
+            if page["month"] != month.isoformat():
+                raise ValueError("Unexpected report month")
+            for row in page["rows"]:
+                key = UUID(row["employee_id"])
+                if key in seen:
+                    raise ValueError("Duplicate report employee")
+                seen.add(key)
+                rows.append(row)
+                if len(rows) > MAX_EMPLOYEES:
+                    raise OverflowError("Export employee limit exceeded")
+            next_after = page["next_after"]
+            if next_after is None:
+                return rows
+            cursor = UUID(next_after)
+            if cursor in cursors or not page["rows"]:
+                raise ValueError("Invalid export cursor")
+            cursors.add(cursor)
+
+    try:
+        attendance = collect(store.owner_monthly_summary)
+        punctuality = None
+        if getattr(state, "owner_work_shifts_enabled", False) is True:
+            shift_store, _, verified, shift_denial = _shift_context(request)
+            if shift_denial is not None:
+                return shift_denial
+            if verified.company_id != staff.company_id or verified.user_id != staff.user_id:
+                return fail("OWNER_ONLY", 403)
+            punctuality = collect(shift_store.read_monthly_punctuality)
+        if len({r["employee_id"] for r in attendance + (punctuality or [])}) > MAX_EMPLOYEES:
+            return fail("ATTENDANCE_EXPORT_LIMIT", 413)
+        try:
+            employees, _ = _owner_alert_labels(request, staff, record.access_token)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            employees = {}
+        for row in attendance + (punctuality or []):
+            row["employee_name"] = employees.get(UUID(row["employee_id"]))
+        payload = render_monthly_export(month, attendance, punctuality, format=format)
+    except StaffAccessDenied:
+        return fail("OWNER_ONLY", 403)
+    except OverflowError:
+        return fail("ATTENDANCE_EXPORT_LIMIT", 413)
+    except (psycopg.Error, ValueError, TypeError, KeyError):
+        return fail("ATTENDANCE_EXPORT_UNAVAILABLE", 503)
+    media = ("application/pdf" if format == "pdf" else
+             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    return Response(payload, media_type=media, headers={
+        **NO_STORE, "Content-Disposition": f'attachment; filename="batlokoa-attendance-{month:%Y-%m}.{format}"',
+        "X-Content-Type-Options": "nosniff",
+    })
