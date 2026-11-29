@@ -19,6 +19,10 @@ class StaffVerificationUnavailable(Exception):
     pass
 
 
+class StaffVerificationTemporary(StaffVerificationUnavailable):
+    """Upstream availability failure, not proof of invalid credentials."""
+
+
 class LoanHubStaffVerifier:
     def __init__(self, *, origin: str, public_key: object,
                  batlokoa_company_id: UUID, client: httpx.Client | None = None,
@@ -70,6 +74,9 @@ class LoanHubStaffVerifier:
             else:
                 response = call(self._client)
 
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                raise StaffVerificationTemporary("LoanHub verification temporarily unavailable")
+
             if (response.status_code != 200 or len(response.content) > 16384
                     or "application/json" not in
                     response.headers.get("content-type", "").lower()):
@@ -119,6 +126,8 @@ class LoanHubStaffVerifier:
                 branch_ids=frozenset({branch}) if branch else frozenset(),
                 company_wide_scope=role in {"COMPANY_OWNER", "COMPANY_ADMIN"},
             )
+        except httpx.TransportError as exc:
+            raise StaffVerificationTemporary("LoanHub verification temporarily unavailable") from exc
         except (jwt.PyJWTError, httpx.HTTPError, ValueError, TypeError, KeyError,
                 OverflowError, UnicodeError) as exc:
             raise StaffVerificationUnavailable("LoanHub staff identity cannot be verified") from exc
