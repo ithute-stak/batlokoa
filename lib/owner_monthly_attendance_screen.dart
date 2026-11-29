@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'bfs_responsive.dart';
 import 'staff_gateway.dart';
+import 'staff_report_download.dart';
 
 class OwnerMonthlyAttendanceScreen extends StatefulWidget {
   final OwnerMonthlyAttendanceGateway gateway;
@@ -24,6 +25,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
   bool _punctualityFailed = false;
   bool _busy = false, _failed = false, _foreground = true;
   int _generation = 0;
+  bool _exporting = false;
   String get _monthKey => _month.toIso8601String().substring(0, 10);
 
   @override
@@ -43,6 +45,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
       _foreground = state == AppLifecycleState.resumed;
       _rows = []; _punctuality = {}; _punctualityFailed = false;
       _busy = false;
+      _exporting = false;
       _failed = false;
     });
     if (_foreground && ModalRoute.of(context)?.isCurrent == true) _load();
@@ -56,7 +59,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
   }
 
   Future<void> _load() async {
-    if (_busy || !_foreground) return;
+    if (_busy || _exporting || !_foreground) return;
     final generation = ++_generation;
     final month = _monthKey;
     setState(() { _busy = true; _failed = false; _rows = []; _punctuality = {}; _punctualityFailed = false; });
@@ -110,11 +113,35 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
   }
 
   void _changeMonth(int offset) {
-    if (_busy || !_foreground) return;
+    if (_busy || _exporting || !_foreground) return;
     final selected = DateTime(_month.year, _month.month + offset);
     if (selected.isAfter(_currentMonth()) || selected.isBefore(DateTime(2020))) return;
     setState(() => _month = selected);
     _load();
+  }
+
+  Future<void> _export(String format) async {
+    final gateway = widget.gateway;
+    if (gateway is! OwnerMonthlyExportGateway || !reportDownloadSupported ||
+        _busy || _exporting || !_foreground || _failed || _punctualityFailed) return;
+    final generation = _generation;
+    final month = _monthKey;
+    setState(() => _exporting = true);
+    try {
+      final bytes = await (gateway as OwnerMonthlyExportGateway).monthlyExport(month, format);
+      if (!mounted || generation != _generation || !_foreground ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      final mime = format == 'pdf' ? 'application/pdf'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      saveReport(bytes, 'batlokoa-attendance-${month.substring(0, 7)}.$format', mime);
+    } catch (_) {
+      if (mounted && generation == _generation && _foreground) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Report download unavailable. Please retry.')));
+      }
+    } finally {
+      if (mounted && generation == _generation) setState(() => _exporting = false);
+    }
   }
 
   String _duration(int seconds) => '${seconds ~/ 3600}h ${(seconds ~/ 60) % 60}m';
@@ -145,7 +172,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
     return Scaffold(
       appBar: AppBar(title: const Text('Monthly attendance'), actions: [
         IconButton(tooltip: 'Refresh monthly report', icon: const Icon(Icons.refresh),
-          onPressed: _busy || !_foreground ? null : _load),
+          onPressed: _busy || _exporting || !_foreground ? null : _load),
       ]),
       body: SafeArea(child: Center(child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1200),
@@ -156,13 +183,24 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
           Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8, children: [
               IconButton(tooltip: 'Previous month', icon: const Icon(Icons.chevron_left),
-                onPressed: _busy || !_foreground || !_month.isAfter(DateTime(2020)) ? null : () => _changeMonth(-1)),
+                onPressed: _busy || _exporting || !_foreground || !_month.isAfter(DateTime(2020)) ? null : () => _changeMonth(-1)),
               Text(MaterialLocalizations.of(context).formatMonthYear(_month),
                 style: theme.textTheme.titleLarge),
               IconButton(tooltip: 'Next month', icon: const Icon(Icons.chevron_right),
-                onPressed: _busy || !_foreground || !_month.isBefore(_currentMonth()) ? null : () => _changeMonth(1)),
+                onPressed: _busy || _exporting || !_foreground || !_month.isBefore(_currentMonth()) ? null : () => _changeMonth(1)),
             ]),
-          if (_busy) const LinearProgressIndicator(),
+          if (reportDownloadSupported && widget.gateway is OwnerMonthlyExportGateway)
+            Wrap(spacing: 12, runSpacing: 8, children: [
+              OutlinedButton.icon(icon: const Icon(Icons.picture_as_pdf),
+                label: const Text('Download PDF'),
+                onPressed: _busy || _exporting || !_foreground || _failed || _punctualityFailed
+                    ? null : () => _export('pdf')),
+              OutlinedButton.icon(icon: const Icon(Icons.table_chart),
+                label: const Text('Download Excel'),
+                onPressed: _busy || _exporting || !_foreground || _failed || _punctualityFailed
+                    ? null : () => _export('xlsx')),
+            ]),
+          if (_busy || _exporting) const LinearProgressIndicator(),
           if (_failed) const Text('Monthly report unavailable or access denied. Refresh to retry.'),
           if (!_busy && !_failed && _foreground) ...[
             const SizedBox(height: 16),
