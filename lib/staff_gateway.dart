@@ -337,6 +337,24 @@ abstract class OwnerPunctualityGateway {
   Future<OwnerPunctualityPage> punctuality(String workDate, {String? after, int limit = 50});
 }
 
+class OwnerMonthlyAttendanceRow {
+  final String employeeId;
+  final String? employeeName;
+  final int branchesWithRecords, openSessions, closedSessions, recordedSeconds;
+  const OwnerMonthlyAttendanceRow(this.employeeId, this.employeeName,
+      this.branchesWithRecords, this.openSessions, this.closedSessions, this.recordedSeconds);
+}
+
+class OwnerMonthlyAttendancePage {
+  final List<OwnerMonthlyAttendanceRow> rows;
+  final String? nextAfter;
+  const OwnerMonthlyAttendancePage(this.rows, this.nextAfter);
+}
+
+abstract class OwnerMonthlyAttendanceGateway {
+  Future<OwnerMonthlyAttendancePage> monthlyAttendance(String month, {String? after, int limit = 50});
+}
+
 abstract class OwnerAttendanceReportGateway {
   Future<List<OwnerDailyAttendanceBranch>> dailyAttendanceSummary(String workDate);
 }
@@ -473,7 +491,7 @@ class DisabledStaffGateway implements StaffGateway {
 
 /// Browser-compatible session gateway. Must be used on the approved HTTPS
 /// Batlokoa origin; never transmit credentials to an arbitrary URL.
-class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway, OwnerPunctualityGateway {
+class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, OwnerStaffManagementGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway, StaffBranchLocationGateway, StaffAttendanceGateway, StaffMonitoringGateway, OwnerAttendanceInboxGateway, StaffLocationLoginGateway, OwnerAccessInboxGateway, OwnerWorkRosterGateway, OwnerRosterEmployeeGateway, StaffNotificationGateway, OwnerAttendanceReportGateway, OwnerWorkShiftGateway, OwnerPunctualityGateway, OwnerMonthlyAttendanceGateway {
   final http.Client client;
   final Uri origin;
   final String? Function()? csrfToken;
@@ -1027,6 +1045,55 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
       throw const FormatException('Invalid report cursor');
     }
     return OwnerPunctualityPage(List.unmodifiable(rows), cursor as String?);
+  }
+
+  @override
+  Future<OwnerMonthlyAttendancePage> monthlyAttendance(String month, {String? after, int limit = 50}) async {
+    if (!_rosterDate(month) || !month.endsWith('-01') || limit < 1 || limit > 100 ||
+        (after != null && !_rosterUuid(after))) {
+      throw ArgumentError('Invalid monthly report query');
+    }
+    final request = http.Request('GET', _url('/api/v1/staff/manage/attendance/monthly-summary')
+        .replace(queryParameters: {'month': month, 'limit': '$limit',
+          if (after != null) 'after': after}))
+      ..followRedirects = false
+      ..headers.addAll({'Accept': 'application/json', 'Cache-Control': 'no-store'});
+    final response = await http.Response.fromStream(await client.send(request));
+    if (response.statusCode != 200 || response.bodyBytes.length > 262144) {
+      throw StateError('Monthly attendance report unavailable');
+    }
+    final data = jsonDecode(response.body);
+    if (data is! Map<String, dynamic> || data['month'] != month ||
+        data['timezone'] != 'Africa/Maseru' || data['rows'] is! List ||
+        !data.containsKey('next_after')) throw const FormatException('Invalid monthly report');
+    final raw = data['rows'] as List;
+    if (raw.length > limit) throw const FormatException('Oversized monthly report');
+    final rows = <OwnerMonthlyAttendanceRow>[];
+    final seen = <String>{};
+    var previous = after;
+    for (final row in raw) {
+      if (row is! Map<String, dynamic>) throw const FormatException('Invalid employee report');
+      final id = row['employee_id'], name = row['employee_name'];
+      if (id is! String || !_rosterUuid(id) || !seen.add(id) ||
+          (previous != null && id.compareTo(previous) <= 0) ||
+          (name != null && (name is! String || name.length > 200))) {
+        throw const FormatException('Invalid employee fields');
+      }
+      previous = id;
+      int count(String key) {
+        final v = row[key];
+        if (v is! int || v < 0) throw const FormatException('Invalid monthly count');
+        return v;
+      }
+      rows.add(OwnerMonthlyAttendanceRow(id, name as String?, count('branches_with_records'),
+          count('open_sessions'), count('closed_sessions'), count('recorded_seconds')));
+    }
+    final cursor = data['next_after'];
+    if (cursor != null && (cursor is! String || !_rosterUuid(cursor) ||
+        rows.length != limit || cursor != rows.last.employeeId)) {
+      throw const FormatException('Invalid monthly cursor');
+    }
+    return OwnerMonthlyAttendancePage(List.unmodifiable(rows), cursor as String?);
   }
 
   @override
