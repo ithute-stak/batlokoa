@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
+from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable, StaffVerificationTemporary
 from .owner_staff_management_routes import fail, owner_context, call_loanhub
 from .owner_attendance_inbox import OwnerAttendanceInbox
 from .staff_registration_read_origin import safe_staff_read_origin
@@ -55,6 +55,8 @@ def _authorize_capture(payload: AttendanceCapture, request: Request, cfg):
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
         ).verify(record.access_token)
+    except StaffVerificationTemporary:
+        return None, None, fail("STAFF_VERIFICATION_TEMPORARY", 503)
     except StaffVerificationUnavailable:
         return None, None, fail("STAFF_VERIFICATION_REQUIRED", 403)
     if not (payload.branch_id in staff.branch_ids or
@@ -158,6 +160,8 @@ def _read(request: Request, *, open_only=False, limit=30, before=None):
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
         ).verify(record.access_token)
+    except StaffVerificationTemporary:
+        return fail("STAFF_VERIFICATION_TEMPORARY", 503)
     except StaffVerificationUnavailable:
         return fail("STAFF_VERIFICATION_REQUIRED", 403)
     try:
@@ -652,6 +656,8 @@ def staff_notifications(request: Request,
         ).verify(record.access_token)
         result = inbox.read_notifications(staff, limit=limit,
                     before_at=before_at, before_key=before_key)
+    except StaffVerificationTemporary:
+        return fail("STAFF_VERIFICATION_TEMPORARY", 503)
     except (StaffVerificationUnavailable, StaffAccessDenied):
         return fail("STAFF_VERIFICATION_REQUIRED", 403)
     except (psycopg.Error, ValueError):
