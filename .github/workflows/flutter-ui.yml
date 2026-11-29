@@ -168,6 +168,8 @@ jobs:
             --dart-define=OWNER_ATTENDANCE_ALERTS_ENABLED=true \
             --dart-define=OWNER_ACCESS_INBOX_ENABLED=true \
             --dart-define=OWNER_WORK_ROSTER_ENABLED=true \
+            --dart-define=OWNER_ATTENDANCE_REPORTS_ENABLED=true \
+            --dart-define=OWNER_WORK_SHIFTS_ENABLED=true \
             --dart-define=STAFF_ATTENDANCE_INBOX_ENABLED=true
       - uses: actions/setup-python@v5
         with:
