@@ -54,15 +54,19 @@ void main() {
   testWidgets('cancel leaves schedule unchanged; confirmation refreshes server data', (tester) async {
     final gateway = _Gateway();
     await open(tester, gateway);
-    await tester.ensureVisible(find.text('Working'));
-    await tester.tap(find.text('Working'));
+    await tester.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Working'), 120);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(OutlinedButton, 'Working').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Working'), warnIfMissed: true);
     await tester.pumpAndSettle();
     expect(gateway.writes, 0);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(gateway.writes, 0);
-    await tester.ensureVisible(find.text('Working'));
-    await tester.tap(find.text('Working'));
+    await tester.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Working'), 120);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(OutlinedButton, 'Working').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Working'), warnIfMissed: true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
@@ -76,8 +80,10 @@ void main() {
   testWidgets('failed write does not optimistically change schedule', (tester) async {
     final gateway = _Gateway()..working = true..failWrite = true;
     await open(tester, gateway);
-    await tester.ensureVisible(find.text('Non-working'));
-    await tester.tap(find.text('Non-working'));
+    await tester.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Non-working'), 120);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(OutlinedButton, 'Non-working').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Non-working'), warnIfMissed: true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
