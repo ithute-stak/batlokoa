@@ -704,34 +704,12 @@ def owner_set_work_shift(payload: WorkShiftDraft, request: Request):
     if denial is not None:
         return denial
     try:
-        response = call_loanhub(request, method="GET",
-            path="/api/v1/company-staff/?limit=100", token=record.access_token,
-            company_id=staff.company_id)
-        if (response.status_code != 200 or len(response.content)>262144
-                or "application/json" not in response.headers.get("content-type", "").lower()):
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        rows = response.json()
-        if not isinstance(rows, list) or len(rows)>100:
-            return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-        matches = []
-        for row in rows:
-            if UUID(str(row["company_id"])) != staff.company_id:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            user = row["user"]
-            user_id = UUID(str(user["id"]))
-            if row.get("user_id") is not None and UUID(str(row["user_id"])) != user_id:
-                return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
-            if user_id == payload.employee_id:
-                matches.append(row)
-        if len(matches) != 1:
+        members = _attendance_roster_members(request, staff)
+        matches = [member for member in members if member.user_id == payload.employee_id]
+        if len(matches) != 1 or not matches[0].active:
             return fail("EMPLOYEE_NOT_VERIFIED", 403)
-        member = matches[0]
-        if member.get("is_active") is not True:
-            return fail("EMPLOYEE_NOT_VERIFIED", 403)
-        # Only the target's verified membership fields are needed by the store.
-        employee = VerifiedStaffIdentity(payload.employee_id, staff.company_id,
-            str(member["role"]).upper(), True, frozenset())
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        employee = matches[0]
+    except (ValueError, TypeError, KeyError, AttributeError):
         return fail("STAFF_DIRECTORY_UNAVAILABLE", 503)
     try:
         changed = store.set_shift(staff, employee, work_date=payload.work_date,
