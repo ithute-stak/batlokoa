@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'bfs_responsive.dart';
 import 'staff_gateway.dart';
+import 'owner_monthly_attendance_screen.dart';
 
 class OwnerAttendanceReportScreen extends StatefulWidget {
   final OwnerAttendanceReportGateway gateway;
   final OwnerPunctualityGateway? punctualityGateway;
-  const OwnerAttendanceReportScreen({super.key, required this.gateway, this.punctualityGateway});
+  final OwnerMonthlyAttendanceGateway? monthlyGateway;
+  const OwnerAttendanceReportScreen({super.key, required this.gateway, this.punctualityGateway, this.monthlyGateway});
 
   @override
   State<OwnerAttendanceReportScreen> createState() => _OwnerAttendanceReportScreenState();
@@ -139,6 +141,14 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
           Text('Daily attendance overview', style: theme.textTheme.headlineSmall),
           const Text('Lesotho calendar day. Completed session duration only; not payroll hours.'),
           const SizedBox(height: 16),
+          if (widget.monthlyGateway != null)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.date_range),
+              label: const Text('Monthly attendance report'),
+              onPressed: _busy || !_foreground ? null : () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => OwnerMonthlyAttendanceScreen(
+                  gateway: widget.monthlyGateway!))),
+            ),
           OutlinedButton.icon(onPressed: _busy || !_foreground ? null : _pickDate,
               icon: const Icon(Icons.calendar_today), label: Text(_date)),
           if (_busy) const LinearProgressIndicator(),
