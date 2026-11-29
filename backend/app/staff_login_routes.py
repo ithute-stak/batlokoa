@@ -21,7 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
+from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable, StaffVerificationTemporary
 
 from .staff_attendance_access_store import AttendanceAccessStore
 from .staff_authorization import StaffAccessDenied
@@ -228,6 +228,8 @@ def staff_login(payload: EmployeeLogin, request: Request):
                 upstream = call(client)
         else:
             upstream = call(cfg.client)
+        if upstream.status_code == 429 or 500 <= upstream.status_code <= 599:
+            return _response("STAFF_VERIFICATION_TEMPORARY", 503)
         if (upstream.status_code != 200 or len(upstream.content) > 16384
                 or "application/json" not in
                 upstream.headers.get("content-type", "").lower()):
@@ -264,6 +266,8 @@ def staff_login(payload: EmployeeLogin, request: Request):
         response.set_cookie(CSRF_COOKIE, csrf, secure=True, httponly=False,
                             samesite="strict", path="/", max_age=ttl)
         return response
+    except (StaffVerificationTemporary, httpx.TransportError):
+        return _response("STAFF_VERIFICATION_TEMPORARY", 503)
     except (StaffVerificationUnavailable, httpx.HTTPError, jwt.PyJWTError,
             ValueError, TypeError, KeyError, OverflowError):
         return _response("LOGIN_FAILED", 401)
@@ -280,6 +284,8 @@ def staff_session(request: Request):
         return _response("UNAUTHENTICATED", 401)
     try:
         identity = cfg.verifier.verify(record.access_token)
+    except StaffVerificationTemporary:
+        return _response("STAFF_VERIFICATION_TEMPORARY", 503)
     except StaffVerificationUnavailable:
         cfg.store.revoke(session)
         return _response("UNAUTHENTICATED", 401)
