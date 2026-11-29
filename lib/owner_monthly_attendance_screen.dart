@@ -4,7 +4,8 @@ import 'staff_gateway.dart';
 
 class OwnerMonthlyAttendanceScreen extends StatefulWidget {
   final OwnerMonthlyAttendanceGateway gateway;
-  const OwnerMonthlyAttendanceScreen({super.key, required this.gateway});
+  final OwnerMonthlyPunctualityGateway? punctualityGateway;
+  const OwnerMonthlyAttendanceScreen({super.key, required this.gateway, this.punctualityGateway});
 
   @override
   State<OwnerMonthlyAttendanceScreen> createState() => _OwnerMonthlyAttendanceScreenState();
@@ -19,6 +20,8 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
 
   DateTime _month = _currentMonth();
   List<OwnerMonthlyAttendanceRow> _rows = [];
+  Map<String, OwnerMonthlyPunctualityRow> _punctuality = {};
+  bool _punctualityFailed = false;
   bool _busy = false, _failed = false, _foreground = true;
   int _generation = 0;
   String get _monthKey => _month.toIso8601String().substring(0, 10);
@@ -38,7 +41,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
     _generation++;
     setState(() {
       _foreground = state == AppLifecycleState.resumed;
-      _rows = [];
+      _rows = []; _punctuality = {}; _punctualityFailed = false;
       _busy = false;
       _failed = false;
     });
@@ -56,7 +59,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
     if (_busy || !_foreground) return;
     final generation = ++_generation;
     final month = _monthKey;
-    setState(() { _busy = true; _failed = false; _rows = []; });
+    setState(() { _busy = true; _failed = false; _rows = []; _punctuality = {}; _punctualityFailed = false; });
     try {
       final rows = <OwnerMonthlyAttendanceRow>[];
       final seen = <String>{}, cursors = <String>{};
@@ -73,9 +76,33 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
         if (!cursors.add(cursor) || i == 99) throw StateError('Incomplete monthly report');
       }
       if (mounted && generation == _generation) setState(() => _rows = rows);
+      final gateway = widget.punctualityGateway;
+      if (gateway != null) {
+        try {
+          final punctuality = <String, OwnerMonthlyPunctualityRow>{};
+          final cursors = <String>{};
+          String? cursor;
+          for (var i = 0; i < 100; i++) {
+            final page = await gateway.monthlyPunctuality(month, after: cursor, limit: 100);
+            if (!mounted || generation != _generation) return;
+            for (final row in page.rows) {
+              if (punctuality.containsKey(row.employeeId)) throw StateError('Duplicate employee');
+              punctuality[row.employeeId] = row;
+            }
+            cursor = page.nextAfter;
+            if (cursor == null) break;
+            if (!cursors.add(cursor) || i == 99) throw StateError('Incomplete monthly punctuality');
+          }
+          if (mounted && generation == _generation) setState(() => _punctuality = punctuality);
+        } catch (_) {
+          if (mounted && generation == _generation) {
+            setState(() { _punctuality = {}; _punctualityFailed = true; });
+          }
+        }
+      }
     } catch (_) {
       if (mounted && generation == _generation) {
-        setState(() { _failed = true; _rows = []; });
+        setState(() { _failed = true; _rows = []; _punctuality = {}; _punctualityFailed = false; });
       }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
@@ -91,6 +118,23 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
   }
 
   String _duration(int seconds) => '${seconds ~/ 3600}h ${(seconds ~/ 60) % 60}m';
+
+  Widget _punctualityDetails(OwnerMonthlyPunctualityRow? row) {
+    if (_punctualityFailed) return const Text('Punctuality unavailable.');
+    if (row == null) return const Text('No explicit roster entries for this month.');
+    final c = row.counts;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('Scheduled days: ${c['scheduled_days']}'),
+      Text('On-time arrivals: ${c['on_time']}'),
+      Text('Late arrivals: ${c['late']}'),
+      Text('Total lateness after scheduled start: ${_duration(c['total_late_seconds']!)}'),
+      Text('No recorded clock-in: ${c['no_recorded_clock_in']}'),
+      Text('Pending clock-in: ${c['pending_clock_in']}'),
+      Text('Not started: ${c['not_started']}'),
+      Text('Unknown shift: ${c['unknown']}'),
+      Text('Non-working days: ${c['not_scheduled']}'),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -139,6 +183,11 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
               ]);
             }),
             const SizedBox(height: 16),
+            if (widget.punctualityGateway != null) ...[
+              const Text('Punctuality uses explicit roster dates only. Missing clock-ins do not establish absence.'),
+              if (_punctualityFailed)
+                const Text('Monthly punctuality unavailable. Refresh to retry.'),
+            ],
             if (_rows.isEmpty) const Text('No attendance records for this month.'),
             for (final row in _rows)
               Card(child: Padding(padding: const EdgeInsets.all(16),
@@ -149,6 +198,15 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
                   Text('Completed sessions: ${row.closedSessions}'),
                   Text('Open sessions: ${row.openSessions}'),
                   Text('Branches with records: ${row.branchesWithRecords}'),
+                  if (widget.punctualityGateway != null) _punctualityDetails(_punctuality[row.employeeId]),
+                ]))),
+            for (final row in _punctuality.values.where((p) => !_rows.any((a) => a.employeeId == p.employeeId)))
+              Card(child: Padding(padding: const EdgeInsets.all(16),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(row.employeeName ?? 'Unknown employee (ID: ${row.employeeId})',
+                    style: theme.textTheme.titleMedium),
+                  const Text('No attendance sessions recorded for this month.'),
+                  _punctualityDetails(row),
                 ]))),
           ],
         ]),
