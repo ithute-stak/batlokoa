@@ -330,12 +330,15 @@ def staff_logout(request: Request):
     session = request.cookies.get(COOKIE, "")
     record = cfg.store.resolve(session)
     csrf = request.headers.get("x-csrf-token", "")
-    if (record is None or not csrf or
-            not secrets.compare_digest(csrf, record.csrf_token) or
-            request.cookies.get(CSRF_COOKIE) != csrf):
-        return _response("CSRF_REJECTED", 403)
-    cfg.store.revoke(session)
-    _record_logout_event(request, cfg, record)
+    # An absent or expired local session is already logged out. A same-origin
+    # request may clear stale cookies, but an active session still needs CSRF.
+    if record is not None:
+        if (not csrf or not csrf.isascii() or
+                not secrets.compare_digest(csrf, record.csrf_token) or
+                request.cookies.get(CSRF_COOKIE) != csrf):
+            return _response("CSRF_REJECTED", 403)
+        cfg.store.revoke(session)
+        _record_logout_event(request, cfg, record)
     response = JSONResponse({"logged_out": True}, headers=NO_STORE)
     response.delete_cookie(COOKIE, secure=True, httponly=True,
                            samesite="strict", path="/")
