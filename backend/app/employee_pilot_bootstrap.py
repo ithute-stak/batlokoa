@@ -166,7 +166,8 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
     if values["owner_work_shifts_enabled"]:
         from .staff_work_shift_store import WorkShiftStore
         state.staff_work_shift_store = WorkShiftStore(connect)
-    if values["staff_attendance_receiver_enabled"] or values["staff_attendance_inbox_enabled"]:
+    if (values["owner_work_roster_enabled"] or values["staff_attendance_receiver_enabled"]
+            or values["staff_attendance_inbox_enabled"]):
         directory_token = env.get("BATLOKOA_ATTENDANCE_DIRECTORY_TOKEN", "")
         relay_token = env.get("BATLOKOA_ATTENDANCE_RECEIVER_TOKEN", "")
         if (not 32 <= len(directory_token) <= 4096
@@ -176,6 +177,8 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
             raise ValueError("Distinct attendance service credentials required")
         directory = LoanHubMorningDirectory(origin=loanhub_origin,
             company_id=company, token=directory_token)
+        state.staff_attendance_employee_directory = directory
+    if values["staff_attendance_receiver_enabled"] or values["staff_attendance_inbox_enabled"]:
         state.staff_attendance_notification_inbox = AttendanceNotificationInbox(
             connect, directory, company_id=company)
         state.staff_attendance_receiver_token = relay_token
