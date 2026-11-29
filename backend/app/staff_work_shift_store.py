@@ -139,3 +139,74 @@ class WorkShiftStore:
                 "as_of": cutoff.isoformat()})
         return {"rows": result, "work_date": work_date.isoformat(),
                 "next_after": str(page[-1][0]) if len(rows) > limit else None}
+
+    def read_monthly_punctuality(self, actor, *, month, after=None, limit=50):
+        """Aggregate explicit roster dates, excluding future dates.
+
+        Pagination is by employee rather than day, so an employee's monthly
+        totals cannot be split across pages. Missing roster days are not
+        treated as working days, and unrecorded clock-ins are not absences.
+        """
+        from uuid import UUID
+        from .staff_attendance_reporting_policy import classify_attendance
+
+        MorningWorkRosterStore._owner(actor)
+        if (type(month) is not date or month.day != 1
+                or month > datetime.now(LESOTHO).date()
+                or type(limit) is not int or not 1 <= limit <= 100
+                or (after is not None and not isinstance(after, UUID))):
+            raise ValueError("Invalid monthly punctuality query")
+        next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        query = """WITH eligible AS (
+            SELECT DISTINCT employee_id FROM staff_morning_work_roster
+            WHERE company_id=%s AND work_date >= %s AND work_date < %s
+              AND work_date <= (statement_timestamp() AT TIME ZONE 'Africa/Maseru')::date"""
+        params = [actor.company_id, month, next_month]
+        if after is not None:
+            query += " AND employee_id > %s"
+            params.append(after)
+        query += """ ORDER BY employee_id LIMIT %s
+        )
+        SELECT r.employee_id, r.scheduled_to_work, s.starts_at, s.ends_at,
+               s.grace_minutes, a.first_clock_in, statement_timestamp()
+        FROM eligible e
+        JOIN staff_morning_work_roster r ON r.employee_id=e.employee_id
+        LEFT JOIN staff_work_shifts s USING (company_id, employee_id, work_date)
+        LEFT JOIN LATERAL (
+            SELECT MIN(x.clocked_in_at) AS first_clock_in
+            FROM staff_attendance_sessions x
+            WHERE x.company_id=r.company_id AND x.employee_id=r.employee_id
+              AND x.clocked_in_at >= (r.work_date::timestamp AT TIME ZONE 'Africa/Maseru')
+              AND x.clocked_in_at < s.ends_at
+              AND x.clocked_in_at <= statement_timestamp()
+        ) a ON TRUE
+        WHERE r.company_id=%s AND r.work_date >= %s AND r.work_date < %s
+          AND r.work_date <= (statement_timestamp() AT TIME ZONE 'Africa/Maseru')::date
+        ORDER BY r.employee_id, r.work_date"""
+        params.extend([limit + 1, actor.company_id, month, next_month])
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, tuple(params))
+                rows = cur.fetchall()
+        results = {}
+        for employee, working, start, end, grace, first, cutoff in rows:
+            key = str(employee)
+            if key not in results:
+                results[key] = dict(employee_id=key, roster_days=0,
+                    scheduled_days=0, on_time=0, late=0, not_started=0,
+                    pending_clock_in=0, no_recorded_clock_in=0, unknown=0,
+                    not_scheduled=0, total_late_seconds=0)
+            entry = results[key]
+            status = classify_attendance(scheduled_to_work=working,
+                shift_start=start, shift_end=end, first_clock_in=first,
+                as_of=cutoff, records_complete=True,
+                grace_minutes=grace if grace is not None else 0)
+            entry["roster_days"] += 1
+            entry["scheduled_days"] += int(working is True)
+            entry[status] += 1
+            if status == "late":
+                entry["total_late_seconds"] += int((first - start).total_seconds())
+        page = list(results.values())[:limit]
+        return {"month": month.isoformat(), "timezone": "Africa/Maseru",
+                "rows": page,
+                "next_after": page[-1]["employee_id"] if len(results) > limit else None}
