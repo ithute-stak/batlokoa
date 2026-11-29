@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID
 
+import httpx
 import pytest
 
 from backend.app import staff_attendance_routes as routes
@@ -96,3 +97,59 @@ def test_denied_owner_never_reaches_directory(context, shift):
     directory.employees.assert_not_called()
     store.set_day.assert_not_called()
     store.set_shift.assert_not_called()
+
+
+def test_roster_names_are_display_only(context):
+    request, _, directory, _ = context
+    directory.employees.return_value = (
+        VerifiedStaffIdentity(EMPLOYEE, COMPANY, "loan_officer", True,
+                              frozenset(), display_name="Synthetic Employee"),
+    )
+    response = routes.owner_work_roster_employees(request)
+    assert response.status_code == 200
+    assert json.loads(response.body)["employees"] == [
+        {"employee_id": str(EMPLOYEE), "name": "Synthetic Employee",
+         "role": "LOAN_OFFICER"}]
+
+
+def test_owner_report_labels_use_scoped_directory(context, monkeypatch):
+    request, _, directory, _ = context
+    branch = UUID(int=10)
+    directory.employees.return_value = (
+        VerifiedStaffIdentity(EMPLOYEE, COMPANY, "loan_officer", True,
+                              frozenset(), display_name="Synthetic Employee"),
+        VerifiedStaffIdentity(UUID(int=4), COMPANY, "loan_officer", False,
+                              frozenset(), display_name="Inactive Employee"),
+    )
+    upstream = Mock(return_value=httpx.Response(200, json=[
+        {"id": str(branch), "company_id": str(COMPANY), "name": "Test Branch"}]))
+    monkeypatch.setattr(routes, "call_loanhub", upstream)
+    employees, branches = routes._owner_alert_labels(request, OWNER, "owner-token")
+    assert employees == {EMPLOYEE: "Synthetic Employee"}
+    assert branches == {branch: "Test Branch"}
+    upstream.assert_called_once_with(request, method="GET",
+        path="/api/v1/branches/?limit=100", token="owner-token", company_id=COMPANY)
+
+
+@pytest.mark.parametrize("value", [None, " Test Employee ", "", 123, "x" * 201])
+def test_directory_optional_display_name(value):
+    from backend.app.staff_morning_loanhub_directory import LoanHubMorningDirectory
+
+    def upstream(request):
+        return httpx.Response(200, json={
+            "company_id": str(COMPANY), "complete": True,
+            "employees": [{"employee_id": str(EMPLOYEE),
+                "company_id": str(COMPANY), "role": "loan_officer",
+                "active": True, "display_name": value}],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
+        directory = LoanHubMorningDirectory(origin="https://directory.test",
+            company_id=COMPANY, token="d" * 32, client=client)
+        if value == 123 or value == "x" * 201:
+            with pytest.raises(ValueError):
+                directory.employees(company_id=COMPANY, limit=100)
+        else:
+            result = directory.employees(company_id=COMPANY, limit=100)
+            assert len(result) == 1
+            assert result[0].display_name == (value.strip() or None if value is not None else None)
