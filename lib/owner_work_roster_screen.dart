@@ -255,7 +255,7 @@ class _OwnerWorkRosterScreenState extends State<OwnerWorkRosterScreen>
           metric('Eligible employees', _employees.length),
           metric('Scheduled to work', working),
           metric('Non-working day', nonWorking),
-          metric('Schedule unknown', unknown),
+          metric('Unconfigured schedules', unknown),
         ]),
       ]);
     });
