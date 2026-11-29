@@ -349,13 +349,13 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         gradient: const LinearGradient(
-          colors: [BatlokoaDesign.navy, Color(0xFF244369)],
+          colors: [BatlokoaDesign.primaryDark, BatlokoaDesign.primary],
           begin: Alignment.topLeft, end: Alignment.bottomRight)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Row(children: [
           Flexible(child: Align(alignment: Alignment.centerLeft,
             child: BfsPill(label: 'CONNECTED TO LOANHUB',
-              color: Colors.white, background: Color(0xFF345475)))),
+              color: Colors.white, background: Color(0xFF8D1018)))),
           SizedBox(width: 8),
           Icon(Icons.shield_outlined, color: Colors.white70),
         ]),
@@ -366,16 +366,16 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
         const SizedBox(height: 9),
         Text(owner ? 'Your business, your people, one secure view.'
           : 'Everything you need for your assigned branch.',
-          style: const TextStyle(color: Color(0xFFCEDDEA),
+          style: const TextStyle(color: Color(0xFFFFEEEE),
             fontSize: 13, height: 1.6)),
         const SizedBox(height: 22),
         Container(width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 13),
-          decoration: BoxDecoration(color: const Color(0xFF344F71),
+          decoration: BoxDecoration(color: const Color(0xFF98121A),
             borderRadius: BorderRadius.circular(13)),
           child: Row(children: [
             const Icon(Icons.verified_user_outlined, size: 18,
-              color: Color(0xFFB3D6FF)),
+              color: Color(0xFFFFD7D9)),
             const SizedBox(width: 9),
             Expanded(child: Text(owner ? 'Company-wide staff scope'
                 : 'Verified LoanHub access',
@@ -556,7 +556,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     ];
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: BatlokoaDesign.navy,
+        backgroundColor: BatlokoaDesign.primaryDark,
         foregroundColor: Colors.white,
         titleSpacing: 17,
         title: const Row(children: [
@@ -574,7 +574,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
                   letterSpacing: 1.3, fontSize: 15)),
               Text('FINANCIAL SERVICES',
                 style: TextStyle(fontWeight: FontWeight.w500,
-                  letterSpacing: 1.4, color: Color(0xFFD0DCE9), fontSize: 9)),
+                  letterSpacing: 1.4, color: Color(0xFFFFE8EA), fontSize: 9)),
             ],
           )),
         ]),
@@ -585,6 +585,10 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
       ),
       body: SafeArea(child: Row(children: [
         if (wide) NavigationRail(selectedIndex: tab,
+          extended: availableWidth >= 1200,
+          labelType: availableWidth >= 1200 ? NavigationRailLabelType.none : NavigationRailLabelType.all,
+          selectedIconTheme: const IconThemeData(color: BatlokoaDesign.primaryDark),
+          selectedLabelTextStyle: const TextStyle(color: BatlokoaDesign.primaryDark, fontWeight: FontWeight.w700),
           onDestinationSelected: (index) => setState(() => tab = index),
           destinations: const [
             NavigationRailDestination(icon: Icon(Icons.home_outlined),
@@ -597,7 +601,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
               label: Text('Account')),
           ]),
         Expanded(child: Center(child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 860),
+          constraints: const BoxConstraints(maxWidth: 1240),
           child: IndexedStack(index: tab,
             children: [home(), clients(), team(), account()])))),
       ])),
