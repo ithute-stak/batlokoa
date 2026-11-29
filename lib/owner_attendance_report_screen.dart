@@ -4,7 +4,8 @@ import 'staff_gateway.dart';
 
 class OwnerAttendanceReportScreen extends StatefulWidget {
   final OwnerAttendanceReportGateway gateway;
-  const OwnerAttendanceReportScreen({super.key, required this.gateway});
+  final OwnerPunctualityGateway? punctualityGateway;
+  const OwnerAttendanceReportScreen({super.key, required this.gateway, this.punctualityGateway});
 
   @override
   State<OwnerAttendanceReportScreen> createState() => _OwnerAttendanceReportScreenState();
@@ -18,6 +19,8 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
   }
   DateTime _day = _today();
   List<OwnerDailyAttendanceBranch> _rows = [];
+  List<OwnerPunctualityRow> _punctuality = [];
+  bool _punctualityFailed = false;
   bool _busy = false, _failed = false, _foreground = true;
   int _generation = 0;
   String get _date => _day.toIso8601String().substring(0, 10);
@@ -37,7 +40,7 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
     _generation++;
     setState(() {
       _foreground = state == AppLifecycleState.resumed;
-      _rows = [];
+      _rows = []; _punctuality = []; _punctualityFailed = false;
       _busy = false;
       _failed = false;
     });
@@ -54,14 +57,38 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
   Future<void> _load() async {
     if (_busy || !_foreground) return;
     final generation = ++_generation;
-    setState(() { _busy = true; _failed = false; _rows = []; });
+    setState(() { _busy = true; _failed = false; _rows = []; _punctuality = []; _punctualityFailed = false; });
     try {
       final rows = await widget.gateway.dailyAttendanceSummary(_date);
       if (!mounted || generation != _generation) return;
       setState(() => _rows = rows);
+      final gateway = widget.punctualityGateway;
+      if (gateway != null) {
+        try {
+          final employees = <OwnerPunctualityRow>[];
+          final seen = <String>{};
+          String? cursor;
+          for (var i = 0; i < 100; i++) {
+            final page = await gateway.punctuality(_date, after: cursor, limit: 100);
+            if (!mounted || generation != _generation) return;
+            for (final row in page.rows) {
+              if (!seen.add(row.employeeId)) throw StateError('Duplicate employee');
+              employees.add(row);
+            }
+            cursor = page.nextAfter;
+            if (cursor == null) break;
+            if (i == 99) throw StateError('Incomplete punctuality report');
+          }
+          if (mounted && generation == _generation) setState(() => _punctuality = employees);
+        } catch (_) {
+          if (mounted && generation == _generation) {
+            setState(() { _punctuality = []; _punctualityFailed = true; });
+          }
+        }
+      }
     } catch (_) {
       if (mounted && generation == _generation) {
-        setState(() { _failed = true; _rows = []; });
+        setState(() { _failed = true; _rows = []; _punctuality = []; _punctualityFailed = false; });
       }
     } finally {
       if (mounted && generation == _generation) setState(() => _busy = false);
@@ -78,6 +105,24 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
   }
 
   String _duration(int seconds) => '${seconds ~/ 3600}h ${(seconds ~/ 60) % 60}m';
+
+  String _localTime(DateTime? time) {
+    if (time == null) return 'Not recorded';
+    final local = time.toUtc().add(const Duration(hours: 2)).toIso8601String();
+    return '${local.substring(0, 10)} ${local.substring(11, 16)}';
+  }
+
+  String _status(OwnerPunctualityRow row) {
+    switch (row.status) {
+      case 'on_time': return 'On time';
+      case 'late': return 'Late (${row.secondsAfterStart! ~/ 60} min ${row.secondsAfterStart! % 60}s after start)';
+      case 'not_started': return 'Not started';
+      case 'pending_clock_in': return 'Pending clock-in';
+      case 'no_recorded_clock_in': return 'No recorded clock-in';
+      case 'not_scheduled': return 'Not scheduled';
+      default: return 'Unknown';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -115,6 +160,33 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
                   Text('Completed sessions: ${row.closedSessions}'),
                   Text('Recorded duration: ${_duration(row.recordedSeconds)}'),
                 ]))),
+            if (widget.punctualityGateway != null) ...[
+              const SizedBox(height: 24),
+              Text('Employee punctuality', style: theme.textTheme.titleLarge),
+              const Text('Configured roster entries only. Missing clock-in does not prove absence.'),
+              if (_punctualityFailed)
+                const Text('Punctuality report unavailable. Refresh to retry.')
+              else if (_punctuality.isEmpty)
+                const Text('No roster entries for this date.')
+              else ...[
+                Wrap(spacing: 12, runSpacing: 8, children: [
+                  for (final status in const ['on_time', 'late', 'no_recorded_clock_in', 'pending_clock_in', 'not_started', 'not_scheduled', 'unknown'])
+                    Chip(label: Text('${status.replaceAll('_', ' ')}: ${_punctuality.where((r) => r.status == status).length}')),
+                ]),
+                for (final row in _punctuality)
+                  Card(child: Padding(padding: const EdgeInsets.all(16),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(row.employeeName ?? 'Unknown employee (ID: ${row.employeeId})',
+                          style: theme.textTheme.titleMedium),
+                      Text(_status(row), style: theme.textTheme.titleSmall?.copyWith(
+                          color: row.status == 'late' ? theme.colorScheme.error : null)),
+                      Text('Scheduled start: ${_localTime(row.startsAt)}'),
+                      Text('Scheduled end: ${_localTime(row.endsAt)}'),
+                      Text('Actual clock-in: ${_localTime(row.firstClockIn)}'),
+                      if (row.graceMinutes != null) Text('Grace period: ${row.graceMinutes} min'),
+                    ]))),
+              ],
+            ],
           ],
         ]),
       ))),
