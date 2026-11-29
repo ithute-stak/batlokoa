@@ -16,6 +16,9 @@ GRANT SELECT, INSERT ON staff_attendance_monitor_outbox, staff_attendance_access
 GRANT SELECT, INSERT ON staff_morning_work_roster TO batlokoa_attendance_gateway;
 GRANT UPDATE (scheduled_to_work, recorded_by, recorded_at)
     ON staff_morning_work_roster TO batlokoa_attendance_gateway;
+GRANT SELECT, INSERT ON staff_work_shifts TO batlokoa_attendance_gateway;
+GRANT UPDATE (starts_at, ends_at, grace_minutes, recorded_by, recorded_at)
+    ON staff_work_shifts TO batlokoa_attendance_gateway;
 GRANT SELECT ON staff_attendance_notification_delivery, staff_access_notification_delivery,
     staff_morning_reminder_delivery TO batlokoa_attendance_gateway;
 GRANT SELECT, INSERT ON staff_attendance_notification_inbox TO batlokoa_attendance_gateway;
