@@ -806,3 +806,87 @@ def test_enabled_receiver_http_to_database(environment):
         assert provider.send(claim,idempotency_key=claim.idempotency_key) is DispatchOutcome.ACCEPTED
     assert queue.acknowledge(claim)
     assert len(inbox.read_notifications(owner)["notifications"]) == 1
+
+def test_monthly_attendance_real_database_boundaries_and_tenants(environment):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    from backend.app.staff_authorization import StaffAccessDenied
+    store, connect, staff, branch, _ = environment
+    zone = ZoneInfo("Africa/Maseru")
+    owner = VerifiedStaffIdentity(uuid4(), staff.company_id, "COMPANY_OWNER", True, frozenset(), True)
+    other = VerifiedStaffIdentity(uuid4(), uuid4(), "COMPANY_OWNER", True, frozenset(), True)
+    coworker = uuid4()
+    def stamp(month, day, hour):
+        return datetime(2025, month, day, hour, tzinfo=zone)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany("""INSERT INTO staff_attendance_sessions
+                (company_id, employee_id, branch_id, clocked_in_at, clocked_out_at)
+                VALUES (%s,%s,%s,%s,%s)""", [
+                (owner.company_id, staff.user_id, branch.branch_id, stamp(1,31,22), stamp(2,1,2)),
+                (owner.company_id, staff.user_id, branch.branch_id, stamp(2,28,22), stamp(3,1,2)),
+                (owner.company_id, staff.user_id, branch.branch_id, stamp(2,5,8), stamp(2,5,16)),
+                (owner.company_id, coworker, branch.branch_id, stamp(2,10,8), None),
+                (other.company_id, staff.user_id, uuid4(), stamp(2,5,8), stamp(2,5,9)),
+            ])
+    month = date(2025,2,1)
+    report = store.owner_monthly_summary(owner, month=month)
+    rows = {r["employee_id"]: r for r in report["rows"]}
+    assert set(rows) == {str(staff.user_id), str(coworker)}
+    assert rows[str(staff.user_id)]["recorded_seconds"] == 12 * 3600
+    assert rows[str(staff.user_id)]["closed_sessions"] == 3
+    assert rows[str(coworker)]["recorded_seconds"] == 0
+    assert rows[str(coworker)]["open_sessions"] == 1
+    foreign = store.owner_monthly_summary(other, month=month)["rows"]
+    assert len(foreign) == 1 and foreign[0]["recorded_seconds"] == 3600
+    from uuid import UUID
+    first = store.owner_monthly_summary(owner, month=month, limit=1)
+    second = store.owner_monthly_summary(owner, month=month, limit=1, after=UUID(first["next_after"]))
+    assert first["rows"] + second["rows"] == report["rows"]
+    assert second["next_after"] is None
+    with pytest.raises(StaffAccessDenied):
+        store.owner_monthly_summary(staff, month=month)
+
+
+def test_monthly_punctuality_real_database_roster_and_tenants(environment):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    from backend.app.staff_work_shift_store import WorkShiftStore
+    _, connect, staff, branch, _ = environment
+    owner = VerifiedStaffIdentity(uuid4(), staff.company_id, "COMPANY_OWNER", True, frozenset(), True)
+    other = VerifiedStaffIdentity(uuid4(), uuid4(), "COMPANY_OWNER", True, frozenset(), True)
+    roster_only = uuid4()
+    zone = ZoneInfo("Africa/Maseru")
+    def stamp(day, hour, minute=0):
+        return datetime(2025,2,day,hour,minute,tzinfo=zone)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany("""INSERT INTO staff_morning_work_roster
+                (company_id,employee_id,work_date,scheduled_to_work,recorded_by)
+                VALUES (%s,%s,%s,%s,%s)""", [
+                (owner.company_id, staff.user_id, date(2025,2,d), d != 5, owner.user_id)
+                for d in range(1,6)
+            ] + [(owner.company_id,roster_only,date(2025,2,1),True,owner.user_id),
+                 (other.company_id,staff.user_id,date(2025,2,1),True,other.user_id)])
+            cur.executemany("""INSERT INTO staff_work_shifts
+                (company_id,employee_id,work_date,starts_at,ends_at,grace_minutes,recorded_by)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)""", [
+                (owner.company_id,staff.user_id,date(2025,2,d),stamp(d,8),stamp(d,17),5,owner.user_id)
+                for d in (1,2,3)
+            ] + [(owner.company_id,roster_only,date(2025,2,1),stamp(1,8),stamp(1,17),0,owner.user_id),
+                 (other.company_id,staff.user_id,date(2025,2,1),stamp(1,8),stamp(1,17),0,other.user_id)])
+            cur.executemany("""INSERT INTO staff_attendance_sessions
+                (company_id,employee_id,branch_id,clocked_in_at,clocked_out_at)
+                VALUES (%s,%s,%s,%s,%s)""", [
+                (owner.company_id,staff.user_id,branch.branch_id,stamp(1,8,5),stamp(1,16)),
+                (owner.company_id,staff.user_id,branch.branch_id,stamp(2,8,6),stamp(2,16)),
+            ])
+    store = WorkShiftStore(connect)
+    month = date(2025,2,1)
+    rows = {r["employee_id"]:r for r in store.read_monthly_punctuality(owner,month=month)["rows"]}
+    main = rows[str(staff.user_id)]
+    assert (main["scheduled_days"],main["on_time"],main["late"],main["no_recorded_clock_in"],
+            main["unknown"],main["not_scheduled"],main["total_late_seconds"]) == (4,1,1,1,1,1,360)
+    assert rows[str(roster_only)]["no_recorded_clock_in"] == 1
+    foreign = store.read_monthly_punctuality(other,month=month)["rows"]
+    assert len(foreign) == 1 and foreign[0]["no_recorded_clock_in"] == 1
