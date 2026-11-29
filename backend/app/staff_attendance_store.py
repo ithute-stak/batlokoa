@@ -164,3 +164,50 @@ class AttendanceStore:
                               "closed_sessions": row[3],
                               "recorded_seconds": int(row[4])}
                              for row in rows]}
+
+    def owner_monthly_summary(self, identity, *, month, after=None, limit=50):
+        """Company-scoped employee totals, not payroll or absence estimates."""
+        from datetime import date, time, timedelta
+        from uuid import UUID
+        from zoneinfo import ZoneInfo
+
+        if (not isinstance(identity, VerifiedStaffIdentity)
+                or identity.active is not True
+                or identity.role != "COMPANY_OWNER"
+                or identity.company_wide_scope is not True):
+            raise StaffAccessDenied("Verified company owner required")
+        zone = ZoneInfo("Africa/Maseru")
+        today = datetime.now(zone).date()
+        if (type(month) is not date or month.day != 1 or month > today
+                or type(limit) is not int or not 1 <= limit <= 100
+                or (after is not None and not isinstance(after, UUID))):
+            raise ValueError("Invalid monthly report query")
+        next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        start = datetime.combine(month, time.min, tzinfo=zone)
+        end = datetime.combine(next_month, time.min, tzinfo=zone)
+        query = """SELECT employee_id, COUNT(DISTINCT branch_id),
+                COUNT(*) FILTER (WHERE clocked_out_at IS NULL),
+                COUNT(*) FILTER (WHERE clocked_out_at IS NOT NULL),
+                COALESCE(SUM(EXTRACT(EPOCH FROM
+                    LEAST(clocked_out_at, %s) - GREATEST(clocked_in_at, %s)))
+                    FILTER (WHERE clocked_out_at IS NOT NULL), 0)
+            FROM staff_attendance_sessions
+            WHERE company_id=%s AND clocked_in_at < %s
+              AND clocked_in_at <= statement_timestamp()
+              AND (clocked_out_at IS NULL OR clocked_out_at > %s)"""
+        params = [end, start, identity.company_id, end, start]
+        if after is not None:
+            query += " AND employee_id > %s"
+            params.append(after)
+        query += " GROUP BY employee_id ORDER BY employee_id LIMIT %s"
+        params.append(limit + 1)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, tuple(params))
+                rows = cur.fetchall()
+        page = rows[:limit]
+        return {"month": month.isoformat(), "timezone": "Africa/Maseru",
+                "rows": [{"employee_id": str(r[0]), "branches_with_records": r[1],
+                          "open_sessions": r[2], "closed_sessions": r[3],
+                          "recorded_seconds": int(r[4])} for r in page],
+                "next_after": str(page[-1][0]) if len(rows) > limit else None}
