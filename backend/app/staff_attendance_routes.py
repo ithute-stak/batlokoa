@@ -295,6 +295,44 @@ def owner_attendance_daily_summary(request: Request, work_date: date):
     return JSONResponse(result, headers=NO_STORE)
 
 
+@router.get("/api/v1/staff/manage/attendance/monthly-summary", include_in_schema=False)
+def owner_attendance_monthly_summary(request: Request, month: date,
+                                     after: UUID | None = Query(None),
+                                     limit: int = Query(50, ge=1, le=100)):
+    """Monthly recorded hours by employee, without raw GPS or payroll estimates."""
+    cfg = _config(request)
+    state = request.app.state
+    store = getattr(state, "staff_attendance_store", None)
+    if (cfg is None or not isinstance(store, AttendanceStore)
+            or getattr(state, "staff_attendance_enabled", False) is not True
+            or getattr(state, "owner_attendance_reports_enabled", False) is not True):
+        return fail("ATTENDANCE_REPORT_DISABLED", 503)
+    if not safe_staff_read_origin(request, cfg.public_origin):
+        return fail("FORBIDDEN_ORIGIN", 403)
+    record, staff, denial = owner_context(request, require_verified=True)
+    if denial is not None:
+        return denial
+    if month.day != 1 or month > datetime.now(LESOTHO).date():
+        return fail("INVALID_REPORT_DATE", 422)
+    try:
+        result = store.owner_monthly_summary(staff, month=month, after=after, limit=limit)
+    except StaffAccessDenied:
+        return fail("OWNER_ONLY", 403)
+    except ValueError:
+        return fail("INVALID_REPORT_DATE", 422)
+    except psycopg.Error:
+        return fail("ATTENDANCE_REPORT_UNAVAILABLE", 503)
+    if result["rows"]:
+        try:
+            employees, _ = _owner_alert_labels(request, staff, record.access_token)
+            for row in result["rows"]:
+                row["employee_name"] = employees.get(UUID(row["employee_id"]))
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            for row in result["rows"]:
+                row["employee_name"] = None
+    return JSONResponse(result, headers=NO_STORE)
+
+
 @router.get("/api/v1/staff/manage/attendance/alerts", include_in_schema=False)
 def owner_attendance_alerts(request: Request,
                             after: int = Query(0, ge=0, le=9223372036854775807),
