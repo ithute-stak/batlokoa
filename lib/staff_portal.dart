@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'batlokoa_logo.dart';
+import 'batlokoa_design.dart';
 import 'staff_gateway.dart';
 import 'staff_location_capture.dart';
 import 'staff_client_directory_screen.dart';
@@ -124,10 +125,9 @@ class _StaffPortalState extends State<StaffPortal> {
         busy: _busy, error: _error, onLogout: _logout,
       );
     }
-    const navy = Color(0xFF12233F);
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: navy,
+        backgroundColor: BatlokoaDesign.primaryDark,
         foregroundColor: Colors.white,
         titleSpacing: 0,
         leading: const BackButton(color: Colors.white),
@@ -171,16 +171,18 @@ class _StaffPortalState extends State<StaffPortal> {
   }
 
   Widget _signIn(BuildContext context) {
-    const navy = Color(0xFF12233F);
-    const red = Color(0xFFD71920);
-    const blue = Color(0xFF075EB6);
+    const navy = BatlokoaDesign.navy;
+    const red = BatlokoaDesign.primary;
+    const accent = BatlokoaDesign.primaryDark;
     return Form(
       key: _form,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Container(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(
-            color: navy,
+            gradient: const LinearGradient(
+              colors: [BatlokoaDesign.primaryDark, BatlokoaDesign.primary],
+              begin: Alignment.topLeft, end: Alignment.bottomRight),
             borderRadius: BorderRadius.circular(18),
           ),
           child: Row(children: [
@@ -200,11 +202,11 @@ class _StaffPortalState extends State<StaffPortal> {
                     color: Colors.white)),
                 SizedBox(height: 5),
                 Text('We make Your Debt Affordable.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFFE2EAF8))),
+                  style: TextStyle(fontSize: 12, color: Color(0xFFFFEEEE))),
                 SizedBox(height: 8),
                 Text('SECURE STAFF ACCESS',
                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800,
-                    letterSpacing: 1, color: Color(0xFF94C5FF))),
+                    letterSpacing: 1, color: Color(0xFFFFD7D9))),
               ]),
             ),
           ]),
@@ -227,7 +229,7 @@ class _StaffPortalState extends State<StaffPortal> {
           autofillHints: const [AutofillHints.telephoneNumber],
           decoration: const InputDecoration(
             labelText: 'LoanHub phone number',
-            prefixIcon: Icon(Icons.phone_outlined, color: blue),
+            prefixIcon: Icon(Icons.phone_outlined, color: accent),
           ),
           validator: (value) => value == null || value.trim().length < 8
               ? 'Enter your registered phone number' : null,
@@ -242,7 +244,7 @@ class _StaffPortalState extends State<StaffPortal> {
           onFieldSubmitted: (_) => _login(),
           decoration: InputDecoration(
             labelText: 'Password',
-            prefixIcon: const Icon(Icons.lock_outline, color: blue),
+            prefixIcon: const Icon(Icons.lock_outline, color: accent),
             suffixIcon: IconButton(
               tooltip: _hidePassword ? 'Show password' : 'Hide password',
               onPressed: () => setState(() => _hidePassword = !_hidePassword),
@@ -263,7 +265,7 @@ class _StaffPortalState extends State<StaffPortal> {
           decoration: InputDecoration(
             labelText: _useRecoveryCode
               ? 'Recovery code (optional)' : 'Authenticator code (optional)',
-            prefixIcon: const Icon(Icons.verified_user_outlined, color: blue),
+            prefixIcon: const Icon(Icons.verified_user_outlined, color: accent),
           ),
           validator: (value) {
             final code = value?.trim() ?? '';
