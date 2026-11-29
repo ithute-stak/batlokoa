@@ -171,7 +171,8 @@ class WorkShiftStore:
                s.grace_minutes, a.first_clock_in, statement_timestamp()
         FROM eligible e
         JOIN staff_morning_work_roster r ON r.employee_id=e.employee_id
-        LEFT JOIN staff_work_shifts s USING (company_id, employee_id, work_date)
+        LEFT JOIN staff_work_shifts s ON s.company_id=r.company_id
+            AND s.employee_id=r.employee_id AND s.work_date=r.work_date
         LEFT JOIN LATERAL (
             SELECT MIN(x.clocked_in_at) AS first_clock_in
             FROM staff_attendance_sessions x
