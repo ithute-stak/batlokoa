@@ -1790,14 +1790,14 @@ class SameOriginStaffGateway implements StaffGateway, StaffSecondFactorGateway, 
   @override
   Future<void> logout() async {
     final csrf = csrfToken?.call();
-    if (csrf == null || csrf.isEmpty) {
-      throw StateError('Secure employee sign-out requires CSRF proof');
-    }
+    // The server requires CSRF for every active session. If the cookie has
+    // expired, let the same-origin server confirm logout and clear stale cookies.
     _invalidateSessionRequests();
     final res = await client.post(_url('/api/v1/staff/logout'),
         headers: {
           'Accept': 'application/json',
-          'x-csrf-token': csrf,
+          'Cache-Control': 'no-store',
+          if (csrf != null && csrf.isNotEmpty) 'x-csrf-token': csrf,
           if (!browserManagedOrigin) 'Origin': origin.toString(),
         });
     if (res.statusCode != 200) {
