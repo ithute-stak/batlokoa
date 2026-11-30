@@ -54,6 +54,7 @@ def _authorize_capture(payload: AttendanceCapture, request: Request, cfg):
             origin=cfg.loanhub_origin, public_key=base._public_key,
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
+            use_staff_context=base._use_staff_context,
         ).verify(record.access_token)
     except StaffVerificationTemporary:
         return None, None, fail("STAFF_VERIFICATION_TEMPORARY", 503)
@@ -159,6 +160,7 @@ def _read(request: Request, *, open_only=False, limit=30, before=None):
             origin=cfg.loanhub_origin, public_key=base._public_key,
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
+            use_staff_context=base._use_staff_context,
         ).verify(record.access_token)
     except StaffVerificationTemporary:
         return fail("STAFF_VERIFICATION_TEMPORARY", 503)
@@ -645,6 +647,7 @@ def staff_notifications(request: Request,
             origin=cfg.loanhub_origin, public_key=base._public_key,
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
+            use_staff_context=base._use_staff_context,
         ).verify(record.access_token)
         result = inbox.read_notifications(staff, limit=limit,
                     before_at=before_at, before_key=before_key)
