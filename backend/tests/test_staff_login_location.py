@@ -41,7 +41,7 @@ def context(monkeypatch):
     request = SimpleNamespace(app=SimpleNamespace(state=app_state))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         cfg = SimpleNamespace(loanhub_origin="https://loanhub.example.test",
-            verifier=SimpleNamespace(_public_key=object(), _company_id=company, _client=None),
+            verifier=SimpleNamespace(_public_key=object(), _company_id=company, _client=None, _use_staff_context=False),
             client=client)
         location = routes.LoginLocation(latitude=-29.31, longitude=27.48,
             accuracy_m=2.0, captured_at=datetime.now(timezone.utc))
