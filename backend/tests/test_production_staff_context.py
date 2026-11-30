@@ -7,7 +7,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.loanhub_staff_verifier import (
+from backend.app.loanhub_staff_verifier import (
     LoanHubStaffVerifier, StaffVerificationUnavailable, StaffVerificationTemporary,
 )
 
