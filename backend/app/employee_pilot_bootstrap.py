@@ -128,10 +128,22 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
     """Explicit staging-only attendance assembly; never migrates or sends on boot."""
     if env.get("BATLOKOA_ATTENDANCE_MODE", "") == "":
         return False
-    if (env.get("BATLOKOA_ATTENDANCE_MODE") != "reviewed_staging"
-            or env.get("BATLOKOA_ATTENDANCE_ACK") != "STAGING_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING"
+    mode = env.get("BATLOKOA_ATTENDANCE_MODE")
+    approvals = {
+        "reviewed_staging": "STAGING_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING",
+        "reviewed_production": "PRODUCTION_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING",
+    }
+    if (mode not in approvals
+            or env.get("BATLOKOA_ATTENDANCE_ACK") != approvals[mode]
             or env.get("BATLOKOA_ATTENDANCE_COMPANY_ID") != str(company)):
-        raise ValueError("Explicit scoped attendance staging approval required")
+        raise ValueError("Explicit scoped attendance approval required")
+    if mode == "reviewed_production":
+        from .staff_session_store import PostgresStaffSessionStore
+        config = getattr(app.state, "staff_login_config", None)
+        if (loanhub_origin != LOANHUB_ORIGIN
+                or not isinstance(getattr(config, "store", None), PostgresStaffSessionStore)
+                or config.public_origin != PUBLIC_ORIGIN):
+            raise ValueError("Production attendance requires live origins and durable sessions")
     from .staff_branch_location_store import BranchLocationStore
     from .staff_attendance_store import AttendanceStore
     from .staff_attendance_monitor_store import AttendanceMonitorStore
@@ -145,6 +157,19 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
     dsn = env.get("BATLOKOA_ATTENDANCE_GATEWAY_DATABASE_URL", "")
     if not dsn:
         raise ValueError("Restricted attendance gateway database required")
+    if mode == "reviewed_production":
+        from psycopg.conninfo import conninfo_to_dict
+        try:
+            params = conninfo_to_dict(dsn)
+        except psycopg.Error:
+            raise ValueError("Invalid production attendance database") from None
+        if (params.get("host") != "batlokoa-attendance-prod-db"
+                or params.get("dbname") != "batlokoa_attendance_prod"
+                or params.get("user") != "batlokoa_attendance_gateway"
+                or not params.get("password")
+                or params.get("port", "5432") != "5432"
+                or set(params) - {"host", "port", "dbname", "user", "password", "sslmode"}):
+            raise ValueError("Dedicated restricted production attendance database required")
     def connect():
         return psycopg.connect(dsn, connect_timeout=5,
             options="-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=public")
