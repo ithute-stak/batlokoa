@@ -36,7 +36,7 @@ def context(monkeypatch):
     monkeypatch.setattr(routes, "LoanHubStaffVerifier", Verifier)
     cfg = SimpleNamespace(public_origin="https://staff.example.test",
         loanhub_origin="https://loanhub.example.test", store=sessions,
-        verifier=SimpleNamespace(_public_key=object(), _company_id=company, _client=None))
+        verifier=SimpleNamespace(_public_key=object(), _company_id=company, _client=None, _use_staff_context=False))
     monkeypatch.setattr(routes, "_config", lambda request: cfg)
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(
