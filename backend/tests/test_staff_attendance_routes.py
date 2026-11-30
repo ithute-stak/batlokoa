@@ -36,7 +36,7 @@ def configured(monkeypatch):
     record = SimpleNamespace(access_token="test-token", csrf_token="test-csrf")
     cfg = SimpleNamespace(public_origin=ORIGIN, loanhub_origin="https://loanhub.example.test",
                           store=SimpleNamespace(resolve=lambda session: record if session == "session" else None),
-                          verifier=SimpleNamespace(_public_key=object(), _company_id=COMPANY, _client=None))
+                          verifier=SimpleNamespace(_public_key=object(), _company_id=COMPANY, _client=None, _use_staff_context=False))
     monkeypatch.setattr(routes, "_config", lambda request: cfg)
 
     def verifier(**kwargs):
