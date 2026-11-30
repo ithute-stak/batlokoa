@@ -157,6 +157,7 @@ def _login_location(request, cfg, token, location):
             origin=cfg.loanhub_origin, public_key=base._public_key,
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
+            use_staff_context=base._use_staff_context,
         ).verify(token)
         # The verified membership is authoritative, never a browser-selected
         # office. Accounts without exactly one assigned branch are ambiguous.
@@ -313,6 +314,7 @@ def _record_logout_event(request, cfg, record):
             origin=cfg.loanhub_origin, public_key=base._public_key,
             batlokoa_company_id=base._company_id, client=base._client,
             allow_unverified_company_owner=False,
+            use_staff_context=base._use_staff_context,
         ).verify(record.access_token)
         store.record_logout(identity, record.logout_event_id)
     except Exception:
