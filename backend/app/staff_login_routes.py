@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from .loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable, StaffVerificationTemporary
 
 from .staff_attendance_access_store import AttendanceAccessStore
+from .staff_session_store import PostgresStaffSessionStore
 from .staff_authorization import StaffAccessDenied
 from .staff_branch_location import ActiveBranch
 from .staff_geofence import Position, LocationState
@@ -111,7 +112,7 @@ class StaffLoginConfig:
     public_origin: str
     loanhub_origin: str
     verifier: LoanHubStaffVerifier
-    store: StagingStaffSessionStore
+    store: StagingStaffSessionStore | PostgresStaffSessionStore
     client: httpx.Client | None = None
 
     def __post_init__(self):
@@ -123,8 +124,8 @@ class StaffLoginConfig:
                 raise ValueError("Trusted HTTPS origin required")
         if not isinstance(self.verifier, LoanHubStaffVerifier):
             raise ValueError("Trusted staff verifier required")
-        if not isinstance(self.store, StagingStaffSessionStore):
-            raise ValueError("Staging store required")
+        if not isinstance(self.store, (StagingStaffSessionStore, PostgresStaffSessionStore)):
+            raise ValueError("Trusted staff session store required")
         if self.loanhub_origin.rstrip("/") != self.verifier._origin:
             raise ValueError("LoanHub origin does not match staff verifier")
 
