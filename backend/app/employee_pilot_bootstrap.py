@@ -47,16 +47,19 @@ def configure_employee_pilot(app: FastAPI) -> bool:
     public_origin, loanhub_origin = PUBLIC_ORIGIN, LOANHUB_ORIGIN
     attendance_mode = os.environ.get("BATLOKOA_ATTENDANCE_MODE", "")
     if attendance_mode:
-        if attendance_mode != "reviewed_staging":
-            raise ValueError("Unrecognized attendance staging mode")
-        # Fixed isolated staging hostnames, never arbitrary operator URLs.
-        # Provision DNS, TLS and a separate LoanHub instance before activation.
-        public_origin = "https://attendance-staging.batlokoa.co.ls"
-        loanhub_origin = "https://attendance-staging-api.loanhub.co.ls"
+        if attendance_mode not in {"reviewed_staging", "reviewed_production"}:
+            raise ValueError("Unrecognized attendance mode")
+        if attendance_mode == "reviewed_staging":
+            public_origin = "https://attendance-staging.batlokoa.co.ls"
+            loanhub_origin = "https://attendance-staging-api.loanhub.co.ls"
+            if os.environ.get("BATLOKOA_STAFF_CREATION_MODE", ""):
+                raise ValueError("Staff creation forbidden in attendance staging")
+        else:
+            # Production must use the live LoanHub API and public Batlokoa site.
+            if os.environ.get("BATLOKOA_STAFF_SESSION_MODE") != "reviewed_postgres_production":
+                raise ValueError("Production attendance requires persistent staff sessions")
         if os.environ.get("BATLOKOA_OWNER_LOGIN_LOANHUB_ACTIVE_MEMBERSHIP") == "true":
-            raise ValueError("Unverified owner exception forbidden in attendance staging")
-        if os.environ.get("BATLOKOA_STAFF_CREATION_MODE", ""):
-            raise ValueError("Staff creation forbidden in attendance staging")
+            raise ValueError("Unverified owner exception forbidden in attendance")
     if os.environ.get("BATLOKOA_EMPLOYEE_PUBLIC_ORIGIN") != public_origin:
         raise ValueError("Public origin must be operator-approved Batlokoa HTTPS")
     if os.environ.get("BATLOKOA_EMPLOYEE_LOANHUB_ORIGIN") != loanhub_origin:
