@@ -1,4 +1,4 @@
-"""Explicit opt-in for encrypted staff sessions in isolated staging.
+"""Explicit opt-in for encrypted staff sessions in approved environments.
 
 Never provisions database roles, keys or schema on startup.
 """
@@ -25,9 +25,18 @@ def configure_persistent_staff_sessions(env):
     mode = env.get("BATLOKOA_STAFF_SESSION_MODE", "")
     if not mode:
         return None
-    if (mode != MODE or env.get("BATLOKOA_STAFF_SESSION_ACK") != ACK
-            or env.get("BATLOKOA_ATTENDANCE_MODE") != "reviewed_staging"
-            or env.get("BATLOKOA_ATTENDANCE_ACK") != "STAGING_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING"
+    profiles = {
+        MODE: (ACK, "reviewed_staging", "STAGING_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING",
+               "batlokoa-attendance-stage-db", "batlokoa_staff_sessions_stage"),
+        "reviewed_postgres_production": (
+            "ENCRYPTED_STAFF_SESSIONS_PRODUCTION", "reviewed_production",
+            "PRODUCTION_ATTENDANCE_WRITES_AND_DISCLOSED_MONITORING",
+            "batlokoa-attendance-prod-db", "batlokoa_staff_sessions_prod"),
+    }
+    profile = profiles.get(mode)
+    if (profile is None or env.get("BATLOKOA_STAFF_SESSION_ACK") != profile[0]
+            or env.get("BATLOKOA_ATTENDANCE_MODE") != profile[1]
+            or env.get("BATLOKOA_ATTENDANCE_ACK") != profile[2]
             or env.get("BATLOKOA_OWNER_LOGIN_LOANHUB_ACTIVE_MEMBERSHIP") == "true"):
         raise ValueError("Explicit isolated staff session approval required")
     dsn = env.get("BATLOKOA_STAFF_SESSION_DATABASE_URL", "")
@@ -35,8 +44,8 @@ def configure_persistent_staff_sessions(env):
         params = conninfo_to_dict(dsn)
     except psycopg.Error:
         raise ValueError("Invalid staff session database configuration") from None
-    if (params.get("host") != "batlokoa-attendance-stage-db"
-            or params.get("dbname") != "batlokoa_staff_sessions_stage"
+    if (params.get("host") != profile[3]
+            or params.get("dbname") != profile[4]
             or params.get("user") != "batlokoa_staff_session_gateway"
             or not params.get("password")
             or set(params) - {"host", "port", "dbname", "user", "password", "sslmode"}
