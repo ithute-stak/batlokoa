@@ -86,6 +86,7 @@ def configure_employee_pilot(app: FastAPI) -> bool:
     verifier = LoanHubStaffVerifier(
         origin=loanhub_origin, public_key=key, batlokoa_company_id=company,
         allow_unverified_company_owner=allow_owner,
+        use_staff_context=attendance_mode == "reviewed_production",
     )
     persistent_store = configure_persistent_staff_sessions(os.environ)
     config = StaffLoginConfig(
@@ -125,7 +126,7 @@ def configure_employee_pilot(app: FastAPI) -> bool:
 
 def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
                                loanhub_origin=LOANHUB_ORIGIN):
-    """Explicit staging-only attendance assembly; never migrates or sends on boot."""
+    """Explicit scoped attendance assembly; never migrates or sends on boot."""
     if env.get("BATLOKOA_ATTENDANCE_MODE", "") == "":
         return False
     mode = env.get("BATLOKOA_ATTENDANCE_MODE")
