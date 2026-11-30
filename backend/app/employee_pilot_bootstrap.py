@@ -17,6 +17,7 @@ from fastapi import FastAPI
 
 from .loanhub_staff_verifier import LoanHubStaffVerifier
 from .staff_login_routes import StaffLoginConfig, StagingStaffSessionStore
+from .staff_session_bootstrap import configure_persistent_staff_sessions
 from .loanhub_staff_clients import LoanHubStaffClientDirectory
 from .loanhub_registration_review import LoanHubRegistrationReview
 
@@ -36,6 +37,8 @@ def configure_employee_pilot(app: FastAPI) -> bool:
     """
     mode = os.environ.get("BATLOKOA_EMPLOYEE_PILOT_MODE", "")
     if mode == "":
+        if os.environ.get("BATLOKOA_STAFF_SESSION_MODE", ""):
+            raise ValueError("Staff login pilot required for persistent sessions")
         return False
     if mode != MODE:
         raise ValueError("Unrecognized Batlokoa employee login mode")
@@ -81,11 +84,13 @@ def configure_employee_pilot(app: FastAPI) -> bool:
         origin=loanhub_origin, public_key=key, batlokoa_company_id=company,
         allow_unverified_company_owner=allow_owner,
     )
+    persistent_store = configure_persistent_staff_sessions(os.environ)
     config = StaffLoginConfig(
         public_origin=public_origin,
         loanhub_origin=loanhub_origin,
         verifier=verifier,
-        store=StagingStaffSessionStore(max_sessions=100),
+        store=(persistent_store if persistent_store is not None
+               else StagingStaffSessionStore(max_sessions=100)),
     )
     app.state.staff_login_config = config
     # Staff account creation is a distinct privileged release: default off.
