@@ -9,6 +9,7 @@ services:
     env_file:
       - /opt/batlokoa-attendance-prod/gateway.env
       - /opt/batlokoa-attendance-prod/session.env
+      - /opt/batlokoa-attendance-prod/directory.env
     environment:
       BATLOKOA_OWNER_LOGIN_LOANHUB_ACTIVE_MEMBERSHIP: "false"
       BATLOKOA_ATTENDANCE_MODE: reviewed_production
@@ -23,8 +24,8 @@ services:
       BATLOKOA_ATTENDANCE_OWNER_ALERTS: "false"
       BATLOKOA_ATTENDANCE_OWNER_ACCESS: "true"
       BATLOKOA_ATTENDANCE_OWNER_REPORTS: "true"
-      BATLOKOA_ATTENDANCE_WORK_ROSTER: "false"
-      BATLOKOA_ATTENDANCE_WORK_SHIFTS: "false"
+      BATLOKOA_ATTENDANCE_WORK_ROSTER: "true"
+      BATLOKOA_ATTENDANCE_WORK_SHIFTS: "true"
       BATLOKOA_ATTENDANCE_RECEIVER: "false"
       BATLOKOA_ATTENDANCE_INBOX: "false"
     volumes:
