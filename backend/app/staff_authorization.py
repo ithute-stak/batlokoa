@@ -41,6 +41,7 @@ class VerifiedStaffIdentity:
     active: bool
     branch_ids: frozenset[UUID]
     company_wide_scope: bool = False
+    display_name: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.user_id, UUID) or not isinstance(self.company_id, UUID):

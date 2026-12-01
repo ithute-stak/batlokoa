@@ -6,7 +6,7 @@ tenant authorization, regulatory and reconciliation controls are implemented.
 """
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from .customer_loans_api import router as customer_loans_router
 from .session_loan_reads import router as session_loan_reads_router
@@ -21,7 +21,10 @@ from .staff_national_id_check_routes import router as staff_national_id_check_ro
 from .staff_registration_employer_routes import router as staff_registration_employer_router
 from .staff_registration_branches_routes import router as staff_registration_branches_router
 from .staff_registration_release_routes import router as staff_registration_release_router
+from .staff_branch_location_routes import router as staff_branch_location_router
+from .staff_attendance_routes import router as staff_attendance_router
 from fastapi.responses import JSONResponse
+from .loanhub_staff_verifier import StaffVerificationTemporary
 
 app = FastAPI(
     title="Batlokoa Integration Gateway",
@@ -30,6 +33,16 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+@app.exception_handler(StaffVerificationTemporary)
+async def temporary_staff_verification(request: Request, exc: StaffVerificationTemporary):
+    """Fail closed without clearing cookies or disclosing storage errors."""
+    return JSONResponse(
+        status_code=503,
+        content={"code": "STAFF_VERIFICATION_TEMPORARY"},
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
 
 _UNAVAILABLE = {
     "loan_read",
@@ -101,6 +114,12 @@ app.include_router(staff_registration_branches_router)
 
 # Informational release status is opt-in and never authorizes client creation.
 app.include_router(staff_registration_release_router)
+
+# Branch location registration has its own independent release gate.
+app.include_router(staff_branch_location_router)
+
+# Attendance writes require independent explicit configuration.
+app.include_router(staff_attendance_router)
 
 # Default deployment remains disabled. Explicit pilot configuration is required.
 configure_employee_pilot(app)

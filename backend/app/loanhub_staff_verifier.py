@@ -19,10 +19,15 @@ class StaffVerificationUnavailable(Exception):
     pass
 
 
+class StaffVerificationTemporary(StaffVerificationUnavailable):
+    """Upstream availability failure, not proof of invalid credentials."""
+
+
 class LoanHubStaffVerifier:
     def __init__(self, *, origin: str, public_key: object,
                  batlokoa_company_id: UUID, client: httpx.Client | None = None,
-                 allow_unverified_company_owner: bool = False):
+                 allow_unverified_company_owner: bool = False,
+                 use_staff_context: bool = False):
         parts = urlsplit(origin)
         if (parts.scheme != "https" or not parts.hostname or parts.username or
                 parts.password or parts.path not in ("", "/") or parts.query or
@@ -36,6 +41,9 @@ class LoanHubStaffVerifier:
         if not isinstance(allow_unverified_company_owner, bool):
             raise ValueError("Owner pilot exception must be explicitly boolean")
         self._allow_unverified_company_owner = allow_unverified_company_owner
+        if not isinstance(use_staff_context, bool) or (use_staff_context and allow_unverified_company_owner):
+            raise ValueError("Staff context cannot be combined with legacy owner exception")
+        self._use_staff_context = use_staff_context
         self._client = client
 
     def verify(self, token: str) -> VerifiedStaffIdentity:
@@ -58,7 +66,8 @@ class LoanHubStaffVerifier:
 
             def call(client: httpx.Client):
                 return client.get(
-                    self._origin + "/api/v1/auth/me",
+                    self._origin + ("/api/v1/auth/staff-context" if self._use_staff_context else "/api/v1/auth/me"),
+                    params={"company_id": str(self._company_id)} if self._use_staff_context else None,
                     headers={"Authorization": "Bearer " + token,
                              "Accept": "application/json",
                              "Cache-Control": "no-store"},
@@ -70,11 +79,32 @@ class LoanHubStaffVerifier:
             else:
                 response = call(self._client)
 
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                raise StaffVerificationTemporary("LoanHub verification temporarily unavailable")
+
             if (response.status_code != 200 or len(response.content) > 16384
                     or "application/json" not in
                     response.headers.get("content-type", "").lower()):
                 raise StaffVerificationUnavailable()
             me = response.json()
+            if self._use_staff_context:
+                if (not isinstance(me, dict) or me.get("staff_authorized") is not True
+                        or UUID(str(me.get("user_id"))) != user_id
+                        or UUID(str(me.get("company_id"))) != self._company_id
+                        or "branch_id" not in me):
+                    raise StaffVerificationUnavailable()
+                role = str(me.get("role", "")).upper()
+                if role not in {"COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
+                                "LOAN_OFFICER", "CREDIT_ANALYST"}:
+                    raise StaffVerificationUnavailable()
+                branch = UUID(str(me["branch_id"])) if me["branch_id"] is not None else None
+                if branch is None and role not in {"COMPANY_OWNER", "COMPANY_ADMIN"}:
+                    raise StaffVerificationUnavailable()
+                return VerifiedStaffIdentity(
+                    user_id=user_id, company_id=self._company_id, role=role, active=True,
+                    branch_ids=frozenset({branch}) if branch else frozenset(),
+                    company_wide_scope=role in {"COMPANY_OWNER", "COMPANY_ADMIN"},
+                )
             if (not isinstance(me, dict) or UUID(str(me.get("id"))) != user_id
                     or me.get("is_active") is not True
                     or me.get("must_change_password") is not False
@@ -119,6 +149,8 @@ class LoanHubStaffVerifier:
                 branch_ids=frozenset({branch}) if branch else frozenset(),
                 company_wide_scope=role in {"COMPANY_OWNER", "COMPANY_ADMIN"},
             )
+        except httpx.TransportError as exc:
+            raise StaffVerificationTemporary("LoanHub verification temporarily unavailable") from exc
         except (jwt.PyJWTError, httpx.HTTPError, ValueError, TypeError, KeyError,
                 OverflowError, UnicodeError) as exc:
             raise StaffVerificationUnavailable("LoanHub staff identity cannot be verified") from exc
