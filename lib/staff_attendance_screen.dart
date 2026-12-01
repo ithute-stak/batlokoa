@@ -233,7 +233,7 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
           ),
         );
         return Center(child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: wide ? 1440 : 680),
+          constraints: const BoxConstraints(minWidth: double.infinity),
           child: ListView(padding: BfsResponsive.pagePadding(context), children: [
             if (wide)
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
