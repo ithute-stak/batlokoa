@@ -220,7 +220,7 @@ class _OwnerAttendanceAlertsScreenState extends State<OwnerAttendanceAlertsScree
               child: const Text('Load more alerts')),
         ]);
         return Center(child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: wide ? 1440 : 760),
+          constraints: const BoxConstraints(minWidth: double.infinity),
           child: ListView(padding: BfsResponsive.pagePadding(context), children: [
             if (wide)
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
