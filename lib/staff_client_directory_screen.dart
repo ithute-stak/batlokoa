@@ -85,7 +85,7 @@ class _StaffClientDirectoryScreenState extends State<StaffClientDirectoryScreen>
     appBar: AppBar(title: const Text('Find clients'),
       backgroundColor: BatlokoaDesign.navy, foregroundColor: Colors.white),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: ListView(padding: BfsResponsive.pagePadding(context), children: [
         const BfsSectionTitle(eyebrow: 'CUSTOMER SEARCH',
           title: 'Authorized client directory',
