@@ -136,7 +136,7 @@ class _OwnerAttendanceReportScreenState extends State<OwnerAttendanceReportScree
             icon: const Icon(Icons.refresh)),
       ]),
       body: SafeArea(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1200),
+        constraints: const BoxConstraints(minWidth: double.infinity),
         child: ListView(padding: BfsResponsive.pagePadding(context), children: [
           Text('Daily attendance overview', style: theme.textTheme.headlineSmall),
           const Text('Lesotho calendar day. Completed session duration only; not payroll hours.'),

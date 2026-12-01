@@ -104,7 +104,7 @@ class _OwnerStaffManagementState extends State<OwnerStaffManagementScreen> {
     appBar: AppBar(title: const Text('Employees'),
       backgroundColor: BatlokoaDesign.navy, foregroundColor: Colors.white),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 740),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: ListView(padding: BfsResponsive.pagePadding(context), children: [
         const BfsSectionTitle(eyebrow: 'PEOPLE & PERMISSIONS',
           title: 'Your team',

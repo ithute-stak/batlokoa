@@ -720,11 +720,35 @@ class _StaffClientRegistrationScreenState
     ],
   );
 
+  // Form fields reflow without fixed heights or truncating accessible text.
+  // Keep explanatory panels, conditional debt items and consent blocks full width.
+  Widget _formLayout(List<Widget> children) => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final columns = BfsResponsive.textScale(context) > 1.35 || width < 720
+          ? 1 : width < 1200 ? 2 : 3;
+      if (columns == 1) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children);
+      }
+      final fieldWidth = (width - (columns - 1) * 16) / columns;
+      return Wrap(spacing: 16, runSpacing: 8, children: [
+        for (final child in children)
+          SizedBox(
+            width: child is Padding && (child.child is TextFormField ||
+                child.child is DropdownButtonFormField<String>)
+                ? fieldWidth : width,
+            child: child,
+          ),
+      ]);
+    },
+  );
+
   Widget _stage() {
     if (_step == -1) return _identityFirst();
     switch (_step) {
       case 0:
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        return _formLayout([
           const BfsPanel(child: Text(
             'The National ID was checked across all LoanHub companies. '
             'Choose the Batlokoa branch that will hold this account. '
@@ -767,7 +791,7 @@ class _StaffClientRegistrationScreenState
             'separately approved account activation process.')),
         ]);
       case 1:
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        return _formLayout([
           _select('gender', 'Gender *',
               {'male': 'Male', 'female': 'Female', 'other': 'Other'}),
           _field('Date of birth', _birthDate, validate: _validateDob,
@@ -790,7 +814,7 @@ class _StaffClientRegistrationScreenState
           _extraField('physical_address', 'Physical address', sensitive: true),
         ]);
       case 2:
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        return _formLayout([
           _select('employment_status', 'Employment status *', {
             'employed': 'Employed', 'self_employed': 'Self-employed',
             'unemployed': 'Unemployed', 'student': 'Student',
@@ -837,7 +861,7 @@ class _StaffClientRegistrationScreenState
           ],
         ]);
       case 3:
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        return _formLayout([
           const BfsPanel(child: Text(
             'Banking information is prepared locally. LoanHub determines '
             'supported bank prefixes and routing details during approved '
@@ -992,7 +1016,7 @@ class _StaffClientRegistrationScreenState
     appBar: AppBar(title: const Text('Register client'),
       backgroundColor: BatlokoaDesign.primaryDark, foregroundColor: Colors.white),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
+      constraints: const BoxConstraints(maxWidth: double.infinity),
       child: Column(children: [
         if (!keyboardVisible)
           Padding(padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),

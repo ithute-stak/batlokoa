@@ -175,7 +175,7 @@ class _OwnerMonthlyAttendanceScreenState extends State<OwnerMonthlyAttendanceScr
           onPressed: _busy || _exporting || !_foreground ? null : _load),
       ]),
       body: SafeArea(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1200),
+        constraints: const BoxConstraints(minWidth: double.infinity),
         child: ListView(padding: BfsResponsive.pagePadding(context), children: [
           Text('Monthly attendance overview', style: theme.textTheme.headlineSmall),
           const Text('Lesotho calendar month. Completed session duration only; not payroll hours. Employees without records are not counted as absent.'),
