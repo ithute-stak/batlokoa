@@ -1,0 +1,32 @@
+# Production attendance override; use with existing base and employee pilot.
+# Requires operator-reviewed attendance approval and existing restricted DBs.
+services:
+  batlokoa-gateway:
+    networks: [default, public-edge, attendance-prod-private]
+    env_file:
+      - /opt/batlokoa-attendance-prod/gateway.env
+      - /opt/batlokoa-attendance-prod/session.env
+    environment:
+      BATLOKOA_OWNER_LOGIN_LOANHUB_ACTIVE_MEMBERSHIP: "false"
+      BATLOKOA_ATTENDANCE_MODE: reviewed_production
+      BATLOKOA_ATTENDANCE_ACK: ${BATLOKOA_ATTENDANCE_ACK:?Confirm disclosed attendance policy}
+      BATLOKOA_ATTENDANCE_COMPANY_ID: ${BATLOKOA_EMPLOYEE_COMPANY_ID:?Set verified company UUID}
+      BATLOKOA_STAFF_SESSION_MODE: reviewed_postgres_production
+      BATLOKOA_STAFF_SESSION_ACK: ENCRYPTED_STAFF_SESSIONS_PRODUCTION
+      BATLOKOA_ATTENDANCE_BRANCH_LOCATION: "true"
+      BATLOKOA_ATTENDANCE_MONITOR: "false"
+      BATLOKOA_ATTENDANCE_LOGIN_LOCATION: "false"
+      BATLOKOA_ATTENDANCE_LOGOUT_AUDIT: "true"
+      BATLOKOA_ATTENDANCE_OWNER_ALERTS: "false"
+      BATLOKOA_ATTENDANCE_OWNER_ACCESS: "true"
+      BATLOKOA_ATTENDANCE_OWNER_REPORTS: "true"
+      BATLOKOA_ATTENDANCE_WORK_ROSTER: "false"
+      BATLOKOA_ATTENDANCE_WORK_SHIFTS: "false"
+      BATLOKOA_ATTENDANCE_RECEIVER: "false"
+      BATLOKOA_ATTENDANCE_INBOX: "false"
+    volumes:
+      - /opt/batlokoa-attendance-prod/keys.json:/run/secrets/batlokoa_staff_session_keys.json:ro
+networks:
+  attendance-prod-private:
+    external: true
+    name: batlokoa-attendance-prod-private
