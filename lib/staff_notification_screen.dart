@@ -122,7 +122,7 @@ class _StaffNotificationScreenState extends State<StaffNotificationScreen>
         onPressed: _busy || !_foreground ? null : () => _load(reset: true)),
     ]),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: ListView(padding: BfsResponsive.pagePadding(context), children: [
         const Text('Attendance inbox',
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
