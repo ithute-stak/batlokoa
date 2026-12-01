@@ -992,7 +992,7 @@ class _StaffClientRegistrationScreenState
     appBar: AppBar(title: const Text('Register client'),
       backgroundColor: BatlokoaDesign.primaryDark, foregroundColor: Colors.white),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: Column(children: [
         if (!keyboardVisible)
           Padding(padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
