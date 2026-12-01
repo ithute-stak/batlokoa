@@ -1,0 +1,86 @@
+name: Publish Batlokoa production attendance images
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-production-attendance.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  publish-attendance-images:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout selected commit
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate web platform and dependencies
+        run: |
+          flutter create . --platforms=android,web --no-pub
+          flutter pub get
+
+      - name: Verify web application
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Verify gateway tests
+        run: |
+          python3 -m venv .release-venv
+          .release-venv/bin/pip install -r backend/requirements-dev.txt
+          .release-venv/bin/python -m pytest -q backend/tests
+      - name: Compile production attendance web
+        run: |
+          flutter build web --release \
+            --dart-define=OWNER_ACCESS_INBOX_ENABLED=true \
+            --dart-define=OWNER_ATTENDANCE_REPORTS_ENABLED=true
+
+      - name: Check image build contracts
+        run: |
+          docker build -f Dockerfile.web -t batlokoa-web:verify .
+          docker build -f Dockerfile.gateway -t batlokoa-gateway:verify .
+          docker run --rm batlokoa-web:verify nginx -t
+
+      - name: Prepare image tags
+        id: tags
+        shell: bash
+        run: |
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish immutable production attendance web image
+        run: |
+          IMAGE="ghcr.io/${{ steps.tags.outputs.owner }}/batlokoa-web:attendance-${{ steps.tags.outputs.sha }}"
+          docker tag batlokoa-web:verify "$IMAGE"
+          docker push "$IMAGE"
+
+      - name: Publish immutable production attendance gateway image
+        run: |
+          IMAGE="ghcr.io/${{ steps.tags.outputs.owner }}/batlokoa-gateway:attendance-${{ steps.tags.outputs.sha }}"
+          docker tag batlokoa-gateway:verify "$IMAGE"
+          docker push "$IMAGE"
+
+      - name: Print image-only deployment identifiers
+        run: |
+          echo "Web: ghcr.io/${{ steps.tags.outputs.owner }}/batlokoa-web:attendance-${{ steps.tags.outputs.sha }}"
+          echo "Gateway: ghcr.io/${{ steps.tags.outputs.owner }}/batlokoa-gateway:attendance-${{ steps.tags.outputs.sha }}"
+          echo "Images only; runtime approval and deployment remain separate."
