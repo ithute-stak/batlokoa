@@ -268,7 +268,7 @@ class _OwnerWorkRosterScreenState extends State<OwnerWorkRosterScreen>
         onPressed: _busy || !_foreground ? null : () => _load()),
     ]),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 1200),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: ListView(padding: BfsResponsive.pagePadding(context), children: [
         const Text('Daily work roster', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
