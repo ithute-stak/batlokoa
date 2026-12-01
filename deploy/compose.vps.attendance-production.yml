@@ -1,7 +1,10 @@
 # Production attendance override; use with existing base and employee pilot.
 # Requires operator-reviewed attendance approval and existing restricted DBs.
 services:
+  batlokoa-web:
+    image: ghcr.io/ithute-stak/batlokoa-web:attendance-${BATLOKOA_RELEASE_SHA:?Set verified attendance image commit SHA}
   batlokoa-gateway:
+    image: ghcr.io/ithute-stak/batlokoa-gateway:attendance-${BATLOKOA_RELEASE_SHA:?Set verified attendance image commit SHA}
     networks: [default, public-edge, attendance-prod-private]
     env_file:
       - /opt/batlokoa-attendance-prod/gateway.env
