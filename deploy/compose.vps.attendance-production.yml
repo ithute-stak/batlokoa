@@ -21,15 +21,38 @@ services:
       BATLOKOA_ATTENDANCE_MONITOR: "false"
       BATLOKOA_ATTENDANCE_LOGIN_LOCATION: "false"
       BATLOKOA_ATTENDANCE_LOGOUT_AUDIT: "true"
-      BATLOKOA_ATTENDANCE_OWNER_ALERTS: "false"
+      BATLOKOA_ATTENDANCE_OWNER_ALERTS: "true"
       BATLOKOA_ATTENDANCE_OWNER_ACCESS: "true"
       BATLOKOA_ATTENDANCE_OWNER_REPORTS: "true"
       BATLOKOA_ATTENDANCE_WORK_ROSTER: "true"
       BATLOKOA_ATTENDANCE_WORK_SHIFTS: "true"
-      BATLOKOA_ATTENDANCE_RECEIVER: "false"
-      BATLOKOA_ATTENDANCE_INBOX: "false"
+      BATLOKOA_ATTENDANCE_RECEIVER: "true"
+      BATLOKOA_ATTENDANCE_INBOX: "true"
     volumes:
       - /opt/batlokoa-attendance-prod/keys.json:/run/secrets/batlokoa_staff_session_keys.json:ro
+  batlokoa-attendance-worker:
+    image: ghcr.io/ithute-stak/batlokoa-gateway:attendance-${BATLOKOA_RELEASE_SHA:?Set verified attendance image commit SHA}
+    command: ["python", "-m", "backend.app.staff_attendance_worker_runtime"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    restart: unless-stopped
+    stop_grace_period: 90s
+    healthcheck:
+      disable: true
+    networks: [default, attendance-prod-private]
+    depends_on:
+      batlokoa-gateway:
+        condition: service_healthy
+    env_file:
+      - /opt/batlokoa-attendance-prod/worker-runtime.env
+    environment:
+      STAFF_ATTENDANCE_WORKER_ENABLED: "true"
+      STAFF_ATTENDANCE_WORKER_COMPANY_ID: ${BATLOKOA_EMPLOYEE_COMPANY_ID:?Set verified company UUID}
+      STAFF_ATTENDANCE_RELAY_ORIGIN: https://batlokoa.co.ls
+      STAFF_ATTENDANCE_LOANHUB_ORIGIN: https://api.loanhub.co.ls
 networks:
   attendance-prod-private:
     external: true
