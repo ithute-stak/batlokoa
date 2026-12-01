@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/publish-production-attendance.yml'
+      - 'lib/staff_workspace_shell.dart'
 
 permissions:
   contents: read
