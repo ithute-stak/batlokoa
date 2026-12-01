@@ -111,7 +111,7 @@ class _OwnerAccessEventsScreenState extends State<OwnerAccessEventsScreen>
         onPressed: _busy || !_foreground ? null : () => _load(reset: true)),
     ]),
     body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
+      constraints: const BoxConstraints(minWidth: double.infinity),
       child: ListView(padding: BfsResponsive.pagePadding(context), children: [
         const Text('Login and logout history',
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
