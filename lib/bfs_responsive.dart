@@ -9,8 +9,8 @@ abstract final class BfsResponsive {
 
   static EdgeInsets pagePadding(BuildContext context) {
     final width = BfsResponsive.width(context);
-    final horizontal = width < 350 ? 12.0 : width < 600 ? 16.0 : 24.0;
-    return EdgeInsets.fromLTRB(horizontal, 20, horizontal, 36);
+    final horizontal = width < 350 ? 12.0 : 16.0;
+    return EdgeInsets.fromLTRB(horizontal, 16, horizontal, 20);
   }
 
   static bool isCompact(BuildContext context) =>
