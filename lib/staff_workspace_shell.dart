@@ -311,18 +311,20 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
   }
 
   Widget page(Widget header, List<Widget> body) => ListView(
-    padding: BfsResponsive.pagePadding(context),
-    children: [header, const SizedBox(height: 25), ...body],
+    padding: MediaQuery.sizeOf(context).width >= 900
+        ? const EdgeInsets.fromLTRB(16, 16, 16, 20)
+        : BfsResponsive.pagePadding(context),
+    children: [header, const SizedBox(height: 16), ...body],
   );
 
   Widget actionGrid(List<Widget> items) => LayoutBuilder(
     builder: (context, constraints) {
       final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
       final available = constraints.maxWidth;
-      // A single, compact row per action on small phones. Two or three
-      // columns only where actual usable width and text scaling permit it.
+      // Keep actions readable on phones and use the available desktop width.
+      // Large text retains a single-column layout with natural card height.
       final columns = scale > 1.35 || available < 440
-          ? 1 : available < 720 ? 2 : 3;
+          ? 1 : available < 720 ? 2 : available < 1200 ? 3 : 4;
       if (columns == 1) {
         return Column(children: [
           for (final item in items)
@@ -333,7 +335,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
       return GridView.count(
         crossAxisCount: columns,
         crossAxisSpacing: 12, mainAxisSpacing: 12,
-        mainAxisExtent: 187 * scale,
+        mainAxisExtent: (available >= 900 ? 132 : 187) * scale,
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         children: items,
@@ -600,10 +602,8 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
             NavigationRailDestination(icon: Icon(Icons.person_outline),
               label: Text('Account')),
           ]),
-        Expanded(child: Center(child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1240),
-          child: IndexedStack(index: tab,
-            children: [home(), clients(), team(), account()])))),
+        Expanded(child: IndexedStack(index: tab,
+          children: [home(), clients(), team(), account()])),
       ])),
       bottomNavigationBar: wide ? null : DecoratedBox(
         decoration: const BoxDecoration(
