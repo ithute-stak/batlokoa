@@ -184,7 +184,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     open(Scaffold(
       appBar: AppBar(title: const Text('Attendance management')),
       body: SafeArea(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
+        constraints: const BoxConstraints(minWidth: double.infinity),
         child: ListView(padding: BfsResponsive.pagePadding(context), children: [
           const BfsSectionTitle(title: 'Attendance management',
             eyebrow: 'COMPANY OWNER',
