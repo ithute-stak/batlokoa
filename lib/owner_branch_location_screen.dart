@@ -131,7 +131,7 @@ class _OwnerBranchLocationScreenState extends State<OwnerBranchLocationScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Branch locations')),
       body: SafeArea(child: Center(child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
+        constraints: const BoxConstraints(minWidth: double.infinity),
         child: ListView(
           padding: BfsResponsive.pagePadding(context),
           children: [
