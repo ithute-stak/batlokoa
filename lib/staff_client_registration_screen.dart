@@ -1103,15 +1103,16 @@ class _StaffClientRegistrationScreenState
       key: ValueKey(_step),
       padding: EdgeInsets.all(desktop ? 24 : 14),
       children: [
-        Container(
+        Material(
           key: const Key('registration-form-panel'),
-          padding: EdgeInsets.all(desktop ? 24 : 16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: BatlokoaDesign.border),
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            side: const BorderSide(color: BatlokoaDesign.border),
             borderRadius: BorderRadius.circular(16),
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          child: Padding(
+            padding: EdgeInsets.all(desktop ? 24 : 16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Container(
                 width: 44, height: 44,
@@ -1136,7 +1137,8 @@ class _StaffClientRegistrationScreenState
                   child: _stage(),
                 ))
             else _stage(),
-          ]),
+            ]),
+          ),
         ),
       ],
     ),
