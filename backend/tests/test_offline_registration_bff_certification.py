@@ -1,4 +1,4 @@
-"""Unmerged, sandbox-only Save Client BFF contract and security tests.
+"""Sandbox-only Save Client BFF contract and security tests.
 
 The real gateway app intentionally never mounts the offline POST handler.
 All staff, client, and identity values below are synthetic.
@@ -568,3 +568,35 @@ def test_chunked_oversized_registration_never_reaches_upstream(monkeypatch):
     assert result.status_code == 413
     assert result.json() == {"code": "REGISTRATION_TOO_LARGE"}
     assert outgoing == []
+
+
+def test_shared_forwarder_defaults_to_denied_without_release():
+    import asyncio
+    from unittest.mock import MagicMock
+    from backend.app.offline_registration_certification_routes import (
+        forward_registration_request,
+    )
+
+    request, config = MagicMock(), MagicMock()
+    response = asyncio.run(forward_registration_request(request, config))
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert json.loads(response.body) == {"code": "REGISTRATION_UNAVAILABLE"}
+    assert not request.mock_calls
+    assert not config.mock_calls
+
+
+def test_shared_forwarder_rejects_truthy_nonboolean_release():
+    import asyncio
+    from unittest.mock import MagicMock
+    from backend.app.offline_registration_certification_routes import (
+        forward_registration_request,
+    )
+
+    request, config = MagicMock(), MagicMock()
+    response = asyncio.run(forward_registration_request(
+        request, config, independently_approved_release=1,
+    ))
+    assert response.status_code == 503
+    assert not request.mock_calls
+    assert not config.mock_calls
