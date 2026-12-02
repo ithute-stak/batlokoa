@@ -7,6 +7,12 @@ on:
     paths:
       - '.github/workflows/publish-production-attendance.yml'
       - 'lib/**'
+      - 'backend/**'
+      - 'test/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'Dockerfile.web'
+      - 'Dockerfile.gateway'
 
 permissions:
   contents: read
