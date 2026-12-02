@@ -626,7 +626,7 @@ class _StaffClientRegistrationScreenState
       key: Key('register-${name.toLowerCase().replaceAll(' ', '-')}'),
       controller: controller,
       keyboardType: type,
-      maxLength: sensitive ? 100 : 100,
+      maxLength: 100,
       autocorrect: !sensitive,
       enableSuggestions: !sensitive,
       textCapitalization: sensitive ? TextCapitalization.none
@@ -636,6 +636,7 @@ class _StaffClientRegistrationScreenState
       obscureText: sensitive && controller != _nationalId,
       decoration: InputDecoration(
         labelText: name, hintText: hint,
+        counterText: '',
         border: const OutlineInputBorder(),
       ),
       validator: validate,
@@ -994,6 +995,184 @@ class _StaffClientRegistrationScreenState
     }
   }
 
+  static const _stageIcons = [
+    Icons.manage_search_rounded, Icons.person_outline, Icons.badge_outlined,
+    Icons.work_outline, Icons.account_balance_outlined, Icons.fact_check_outlined,
+  ];
+  static const _stageDescriptions = [
+    'Search existing LoanHub identities',
+    'Legal name and contact information',
+    'Identification and residence',
+    'Employment, income and existing debt',
+    'Account and salary information',
+    'Confirm information and consent',
+  ];
+
+  Widget _stepRail() => Container(
+    key: const Key('registration-desktop-rail'),
+    width: 250,
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      border: Border(right: BorderSide(color: BatlokoaDesign.border)),
+    ),
+    child: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('REGISTRATION STEPS', style: TextStyle(
+          fontSize: 11, fontWeight: FontWeight.w800,
+          color: BatlokoaDesign.secondaryInk, letterSpacing: 1)),
+        const SizedBox(height: 12),
+        for (var i = 0; i < _stageIcons.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Semantics(
+              selected: i == _step + 1,
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: i == _step + 1 ? const Color(0xFFFFEDEE)
+                      : i < _step + 1 ? const Color(0xFFF0F8F3) : Colors.white,
+                  border: Border.all(color: i == _step + 1
+                      ? BatlokoaDesign.primary : BatlokoaDesign.border),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Container(
+                    width: 36, height: 36,
+                    decoration: BoxDecoration(
+                      color: i == _step + 1 ? BatlokoaDesign.primary
+                          : i < _step + 1 ? const Color(0xFF167044)
+                          : BatlokoaDesign.canvas,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Icon(i < _step + 1 ? Icons.check : _stageIcons[i],
+                      size: 19, color: i <= _step + 1
+                          ? Colors.white : BatlokoaDesign.secondaryInk),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('STEP ${i + 1}', style: const TextStyle(
+                      fontSize: 10, fontWeight: FontWeight.w700,
+                      color: BatlokoaDesign.secondaryInk)),
+                    Text(i == 0 ? 'Check National ID' : _steps[i - 1],
+                      style: const TextStyle(fontWeight: FontWeight.w800)),
+                    Text(_stageDescriptions[i], style: const TextStyle(
+                      fontSize: 12, color: BatlokoaDesign.secondaryInk)),
+                  ])),
+                ]),
+              ),
+            ),
+          ),
+        const Divider(),
+        const SizedBox(height: 8),
+        const Row(children: [
+          Icon(Icons.lock_outline, size: 18, color: BatlokoaDesign.secondaryInk),
+          SizedBox(width: 8),
+          Expanded(child: Text('Secure LoanHub registration',
+            style: TextStyle(fontWeight: FontWeight.w700))),
+        ]),
+        const SizedBox(height: 6),
+        const Text('Information remains in this session. Permanent registration is not yet enabled.',
+          style: TextStyle(fontSize: 12, color: BatlokoaDesign.secondaryInk)),
+      ],
+    ),
+  );
+
+  Widget _workspaceHeader() => Container(
+    color: Colors.white,
+    padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center, spacing: 12, runSpacing: 8,
+        children: [
+          Text('Step ${_step + 2} of ${_steps.length + 1}',
+            style: const TextStyle(color: BatlokoaDesign.primary,
+              fontWeight: FontWeight.w800)),
+          const BfsPill(label: 'PREPARATION ONLY',
+            color: BatlokoaDesign.primaryDark, background: Color(0xFFFFE5E7)),
+        ]),
+      const SizedBox(height: 10),
+      LinearProgressIndicator(value: (_step + 2) / (_steps.length + 1),
+        minHeight: 5, borderRadius: BorderRadius.circular(8)),
+    ]),
+  );
+
+  Widget _workspaceForm(bool desktop) => Form(key: _form,
+    child: ListView(
+      key: ValueKey(_step),
+      padding: EdgeInsets.all(desktop ? 24 : 14),
+      children: [
+        Container(
+          key: const Key('registration-form-panel'),
+          padding: EdgeInsets.all(desktop ? 24 : 16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: BatlokoaDesign.border),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(
+                width: 44, height: 44,
+                decoration: BoxDecoration(color: const Color(0xFFFFEDEE),
+                  borderRadius: BorderRadius.circular(12)),
+                child: Icon(_stageIcons[_step + 1], color: BatlokoaDesign.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: BfsSectionTitle(
+                title: _step == -1 ? 'Check National ID' : _steps[_step],
+                subtitle: _step == -1
+                    ? 'Check for an existing client before proceeding.'
+                    : 'LoanHub registration — one section at a time.')),
+            ]),
+            const SizedBox(height: 16),
+            const Divider(),
+            const SizedBox(height: 16),
+            if (_step == -1)
+              Align(alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: _stage(),
+                ))
+            else _stage(),
+          ]),
+        ),
+      ],
+    ),
+  );
+
+  Widget _workspaceActions(bool desktop) => Container(
+    decoration: const BoxDecoration(color: Colors.white,
+      border: Border(top: BorderSide(color: BatlokoaDesign.border))),
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+    child: Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: desktop ? 340 : double.infinity),
+        child: Row(children: [
+          Expanded(child: OutlinedButton.icon(
+            onPressed: _step == -1 || _serverBusy || _checkingIdentity ? null
+                : () => setState(() {
+                    _step--; _review = false; _serverResult = null;
+                  }),
+            icon: const Icon(Icons.chevron_left),
+            label: const Text('Previous'),
+          )),
+          const SizedBox(width: 12),
+          Expanded(child: FilledButton.icon(
+            key: const Key('register-continue'),
+            onPressed: _step == 4 || _loadingBranches ||
+                _serverBusy || _checkingIdentity ||
+                (_step == -1 && !_identityChecked) ? null : _nextStep,
+            icon: const Icon(Icons.chevron_right),
+            label: Text(_step == 3 ? 'Review' : 'Continue'),
+          )),
+        ]),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -1012,67 +1191,25 @@ class _StaffClientRegistrationScreenState
         ),
       ),
       child: Scaffold(
-    resizeToAvoidBottomInset: true,
-    appBar: AppBar(title: const Text('Register client'),
-      backgroundColor: BatlokoaDesign.primaryDark, foregroundColor: Colors.white),
-    body: SafeArea(child: Center(child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: double.infinity),
-      child: Column(children: [
-        if (!keyboardVisible)
-          Padding(padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(child: Text('Step ' + (_step + 2).toString() +
-                  ' of ' + (_steps.length + 1).toString(),
-                  style: const TextStyle(color: BatlokoaDesign.primary,
-                      fontWeight: FontWeight.w800))),
-              const BfsPill(
-                 label: 'PREPARATION ONLY',
-                 color: BatlokoaDesign.primaryDark,
-                 background: Color(0xFFFFE5E7),
-               ),
-            ]),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: (_step + 2) / (_steps.length + 1),
-                minHeight: 5, borderRadius: BorderRadius.circular(8)),
-            const SizedBox(height: 15),
-            BfsSectionTitle(title: _step == -1 ? 'Check National ID' : _steps[_step],
-                subtitle: _step == -1
-                  ? 'Check for an existing client before proceeding.'
-                  : 'LoanHub registration — one section at a time.'),
-          ]),
-        ),
-        Expanded(child: Form(key: _form,
-          child: ListView(
-            key: ValueKey(_step),
-            padding: BfsResponsive.pagePadding(context),
-            children: [_stage()],
-          ))),
-        if (!keyboardVisible)
-          Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Row(children: [
-            Expanded(child: OutlinedButton.icon(
-              onPressed: _step == -1 || _serverBusy || _checkingIdentity ? null
-                  : () => setState(() {
-                      _step--; _review = false; _serverResult = null;
-                    }),
-              icon: const Icon(Icons.chevron_left),
-              label: const Text('Previous'),
+        resizeToAvoidBottomInset: true,
+        appBar: AppBar(title: const Text('Register client'),
+          backgroundColor: BatlokoaDesign.primaryDark,
+          foregroundColor: Colors.white),
+        body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+          final desktop = constraints.maxWidth >= 1000 &&
+              BfsResponsive.textScale(context) <= 1.35 && !keyboardVisible;
+          return Column(children: [
+            if (!keyboardVisible) _workspaceHeader(),
+            Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (desktop) _stepRail(),
+                Expanded(child: _workspaceForm(desktop)),
+              ],
             )),
-            const SizedBox(width: 12),
-            Expanded(child: FilledButton.icon(
-              key: const Key('register-continue'),
-              onPressed: _step == 4 || _loadingBranches ||
-                  _serverBusy || _checkingIdentity ||
-                  (_step == -1 && !_identityChecked) ? null : _nextStep,
-              icon: const Icon(Icons.chevron_right),
-              label: Text(_step == -1 ? 'Continue' : _step == 3 ? 'Review' : 'Continue'),
-            )),
-          ]),
-        ),
-      ]),
-    ))),
-    ),
-  );
+            if (!keyboardVisible) _workspaceActions(desktop),
+          ]);
+        })),
+      ),
+    );
   }
 }
