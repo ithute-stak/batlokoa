@@ -22,7 +22,7 @@ from .staff_authorization import (
     StaffAccessDenied, StaffPermission, require_staff_permission,
 )
 from .staff_login_routes import (
-    COOKIE, CSRF_COOKIE, NO_STORE, _config, _same_origin,
+    COOKIE, CSRF_COOKIE, NO_STORE, StaffLoginConfig, _config, _same_origin,
 )
 
 router = APIRouter()
@@ -84,6 +84,23 @@ async def register_client_offline(request: Request):
         not _authorized_offline_upstream(cfg.loanhub_origin)
     ):
         return _deny("OFFLINE_REGISTRATION_UNAVAILABLE", 503)
+    return await forward_registration_request(
+        request, cfg, independently_approved_release=True,
+    )
+
+
+async def forward_registration_request(
+    request: Request, cfg: StaffLoginConfig, *,
+    independently_approved_release: bool = False,
+) -> JSONResponse:
+    """Reuse the certified transport; release authority stays with its caller.
+
+    Not a route. The only current caller is the sandbox-gated route above.
+    No request field, readiness result or environment flag authorizes a
+    production call to this function.
+    """
+    if independently_approved_release is not True or cfg is None:
+        return _deny("REGISTRATION_UNAVAILABLE", 503)
     if not _same_origin(request, cfg.public_origin):
         return _deny("FORBIDDEN_ORIGIN", 403)
     session_id = request.cookies.get(COOKIE, "")
