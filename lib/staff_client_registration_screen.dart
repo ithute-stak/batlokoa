@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'staff_gateway.dart';
 import 'staff_client_registration_payload.dart';
@@ -247,7 +249,11 @@ class _StaffClientRegistrationScreenState
       if (!mounted) return;
       setState(() {
         _readinessChecked = true;
-        _readinessMessage = result.canCreateClient
+        _registrationAvailable = result.registrationAvailable && result.canCreateClient &&
+            !result.requiresIdentityApproval && !result.requiresReleaseApproval;
+        _readinessMessage = _registrationAvailable
+            ? 'LoanHub registration is available.'
+            : result.canCreateClient
             ? 'Registration release requires a separate security review.'
             : 'LoanHub confirms that new-client registration is not released. '
               'Identity migration approval and an independent release '
@@ -401,6 +407,12 @@ class _StaffClientRegistrationScreenState
   bool _creditConsent = false;
   bool _review = false;
   bool _serverBusy = false;
+  bool _registrationAvailable = false;
+  bool _saving = false;
+  StaffCreatedClientReceipt? _receipt;
+  String? _submissionKey;
+  String? _submissionPayload;
+  String? _saveError;
   bool _readinessLoading = false;
   bool _readinessChecked = false;
   String? _readinessMessage;
@@ -597,6 +609,50 @@ class _StaffClientRegistrationScreenState
           'Server validation unavailable. No client was registered.');
     } finally {
       if (mounted) setState(() => _serverBusy = false);
+    }
+  }
+
+  bool get _canSave => _registrationAvailable && _review &&
+      !_saving && !_serverBusy && _receipt == null &&
+      _identityChecked && _checkedNationalId == _nationalId.text.trim() &&
+      _checkedBranch == _branch && widget.gateway is StaffNewClientCreationGateway;
+
+  Future<void> _saveClient() async {
+    if (!_canSave || _form.currentState?.validate() != true) return;
+    Map<String, dynamic> payload;
+    try {
+      payload = _completeRegistrationPayload();
+    } on FormatException {
+      setState(() => _saveError = 'Check the registration details before saving.');
+      return;
+    }
+    final encoded = jsonEncode(payload);
+    // Retain the same key for an uncertain result. Do not send edited details
+    // as a second registration while the previous outcome is unknown.
+    if (_submissionPayload != null && _submissionPayload != encoded) {
+      setState(() => _saveError =
+          'Previous submission is unconfirmed. Restore the reviewed details and retry, or check the client directory.');
+      return;
+    }
+    final random = Random.secure();
+    _submissionKey ??= List.generate(32, (_) =>
+        random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    _submissionPayload = encoded;
+    setState(() { _saving = true; _saveError = null; });
+    try {
+      final receipt = await (widget.gateway as StaffNewClientCreationGateway)
+          .createNewClient(completePayload: payload, idempotencyKey: _submissionKey!);
+      if (!mounted) return;
+      setState(() {
+        _receipt = receipt;
+        _submissionPayload = null;
+        _submissionKey = null;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _saveError =
+          'Registration was not confirmed. Retry the same details to avoid duplicate submission.');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -987,10 +1043,15 @@ class _StaffClientRegistrationScreenState
           )),
           const SizedBox(height: 16),
           OutlinedButton.icon(
-            onPressed: null,
-            icon: Icon(Icons.lock_outline),
-            label: Text('Submit registration — unavailable'),
+            onPressed: _canSave ? _saveClient : null,
+            icon: Icon(_registrationAvailable ? Icons.save_outlined : Icons.lock_outline),
+            label: Text(_saving ? 'Saving...' : _registrationAvailable
+                ? 'Save Client' : 'Submit registration — unavailable'),
           ),
+          if (_saveError != null) Text(_saveError!, key: const Key('register-save-error')),
+          if (_receipt != null)
+            const Text('Client successfully registered in LoanHub.',
+                key: Key('register-save-success')),
         ]);
     }
   }
@@ -1154,7 +1215,7 @@ class _StaffClientRegistrationScreenState
         constraints: BoxConstraints(maxWidth: desktop ? 340 : double.infinity),
         child: Row(children: [
           Expanded(child: OutlinedButton.icon(
-            onPressed: _step == -1 || _serverBusy || _checkingIdentity ? null
+            onPressed: _step == -1 || _serverBusy || _checkingIdentity || _saving || _receipt != null ? null
                 : () => setState(() {
                     _step--; _review = false; _serverResult = null;
                   }),
@@ -1197,7 +1258,7 @@ class _StaffClientRegistrationScreenState
         appBar: AppBar(title: const Text('Register client'),
           backgroundColor: BatlokoaDesign.primaryDark,
           foregroundColor: Colors.white),
-        body: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+        body: AbsorbPointer(absorbing: _saving || _receipt != null, child: SafeArea(child: LayoutBuilder(builder: (context, constraints) {
           final desktop = constraints.maxWidth >= 1000 &&
               BfsResponsive.textScale(context) <= 1.35 && !keyboardVisible;
           return Column(children: [
@@ -1210,7 +1271,7 @@ class _StaffClientRegistrationScreenState
             )),
             if (!keyboardVisible) _workspaceActions(desktop),
           ]);
-        })),
+        }))),
       ),
     );
   }
