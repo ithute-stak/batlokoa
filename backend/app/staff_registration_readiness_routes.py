@@ -11,10 +11,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .loanhub_staff_verifier import StaffVerificationUnavailable
+from .staff_registration_command_routes import production_registration_approved
 from .staff_login_routes import COOKIE, NO_STORE, _config, _same_origin
 
 router = APIRouter()
-_ALLOWED_REASON = {"NEW_ONLY_REGISTRATION_NOT_RELEASED"}
+
 
 
 @router.get("/api/v1/staff/clients/registration-readiness", include_in_schema=False)
@@ -64,20 +65,23 @@ async def registration_readiness(request: Request):
         ):
             if type(body.get(key)) is not bool:
                 raise ValueError("Missing strict availability flag")
-        if (body["new_only_registration_available"] or
-                body["can_submit_new_only_registration"]):
-            # A changed upstream release contract must be assessed separately
-            # before this read-only Batlokoa application can make any claim.
-            raise ValueError("New LoanHub release requires a reviewed integration")
-        if body.get("reason_code") not in _ALLOWED_REASON:
+        available = body["new_only_registration_available"]
+        if available != body["can_submit_new_only_registration"]:
+            raise ValueError("Inconsistent upstream availability")
+        expected_reason = ("NEW_ONLY_REGISTRATION_AVAILABLE" if available
+                           else "NEW_ONLY_REGISTRATION_NOT_RELEASED")
+        if body.get("reason_code") != expected_reason:
             raise ValueError("Unknown registration release status")
-        # Until the Batlokoa client creation handler is independently
-        # reviewed, the BFF must never claim client creation is enabled.
+        if available and (body["requires_identity_migration_approval"] or
+                          body["requires_independent_release_approval"]):
+            raise ValueError("Inconsistent approval status")
+        if available and production_registration_approved() is not True:
+            raise ValueError("Local release is not approved")
         return JSONResponse(
             {
-                "registration_available": False,
-                "can_create_client": False,
-                "reason_code": "NEW_ONLY_REGISTRATION_NOT_RELEASED",
+                "registration_available": available,
+                "can_create_client": available,
+                "reason_code": expected_reason,
                 "requires_identity_migration_approval":
                     body["requires_identity_migration_approval"],
                 "requires_independent_release_approval":
