@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
-from app.main import app
-from app import staff_registration_command_routes as command
+from backend.app.main import app
+from backend.app import staff_registration_command_routes as command
 
 
 def test_production_registration_is_mounted_but_disabled(monkeypatch):
