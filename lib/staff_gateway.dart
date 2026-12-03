@@ -141,15 +141,21 @@ class StaffRegistrationReadiness {
   });
 
   factory StaffRegistrationReadiness.fromJson(Map<String, dynamic> data) {
-    if (data['registration_available'] != false ||
-        data['can_create_client'] != false ||
-        data['reason_code'] != 'NEW_ONLY_REGISTRATION_NOT_RELEASED' ||
+    final available = data['registration_available'];
+    if (available is! bool ||
+        data['can_create_client'] is! bool ||
+        data['can_create_client'] != available ||
+        data['reason_code'] != (available
+            ? 'NEW_ONLY_REGISTRATION_AVAILABLE'
+            : 'NEW_ONLY_REGISTRATION_NOT_RELEASED') ||
+        (available && (data['requires_identity_migration_approval'] != false ||
+            data['requires_independent_release_approval'] != false)) ||
         data['requires_identity_migration_approval'] is! bool ||
         data['requires_independent_release_approval'] is! bool) {
       throw const FormatException('Untrusted LoanHub registration status');
     }
     return StaffRegistrationReadiness(
-      registrationAvailable: false, canCreateClient: false,
+      registrationAvailable: available, canCreateClient: available,
       requiresIdentityApproval:
           data['requires_identity_migration_approval'] as bool,
       requiresReleaseApproval:
