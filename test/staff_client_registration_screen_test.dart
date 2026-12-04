@@ -332,8 +332,10 @@ void main() {
     await tester.scrollUntilVisible(review, 180,
       scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(review);
+    await tester.pumpAndSettle();
     await tester.tap(review);
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('register-review-summary')), findsOneWidget);
     final save = find.widgetWithText(OutlinedButton, 'Save Client');
     await tester.scrollUntilVisible(save, 180,
       scrollable: find.byType(Scrollable).first);
