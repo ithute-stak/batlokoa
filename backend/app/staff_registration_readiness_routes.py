@@ -11,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .loanhub_staff_verifier import StaffVerificationUnavailable
+from .staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
 from .staff_registration_command_routes import production_registration_approved
 from .staff_login_routes import COOKIE, NO_STORE, _config, _same_origin
 
@@ -34,6 +35,18 @@ async def registration_readiness(request: Request):
     except StaffVerificationUnavailable:
         config.store.revoke(session_id)
         return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401, headers=NO_STORE)
+
+    # Readiness is not branch-specific, but a staff member must be allowed
+    # to register in at least one assigned branch (or have valid company-wide
+    # scope). The command separately verifies the actual selected branch.
+    try:
+        require_staff_permission(
+            staff, expected_company_id=staff.company_id,
+            branch_id=next(iter(staff.branch_ids), staff.company_id),
+            permission=StaffPermission.REGISTER_CLIENT,
+        )
+    except StaffAccessDenied:
+        return JSONResponse({"code": "FORBIDDEN_STAFF_SCOPE"}, status_code=403, headers=NO_STORE)
 
     # The upstream availability response is informational even if it
     # eventually changes; never infer write authorization from this endpoint.
