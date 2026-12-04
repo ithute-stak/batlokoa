@@ -109,7 +109,8 @@ async def forward_registration_request(
         return _deny("UNAUTHENTICATED", 401)
     csrf = request.headers.get("x-csrf-token", "")
     if (
-        not csrf or not secrets.compare_digest(csrf, record.csrf_token)
+        not csrf or not csrf.isascii() or not record.csrf_token.isascii()
+        or not secrets.compare_digest(csrf, record.csrf_token)
         or request.cookies.get(CSRF_COOKIE) != csrf
     ):
         return _deny("CSRF_REJECTED", 403)
