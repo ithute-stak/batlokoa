@@ -352,33 +352,7 @@ void main() {
     expect(gateway.submissions.length, 2);
     expect(gateway.submissions[1], gateway.submissions[0]);
     expect(gateway.submissionKeys[1], gateway.submissionKeys[0]);
-    expect(gateway.submissionKeys[0], matches(RegExp(r'^[0-9a-f]{64} a previous successful check', (tester) async {
-    final gateway = MockIdentityGateway();
-    await showForm(tester, gateway);
-    await unlock(tester, gateway);
-    await tester.tap(find.text('Previous'));
-    await tester.pumpAndSettle();
-    await enter(tester, 'national-id', 'DIFFERENT-SYNTHETIC-ID');
-    expect(tester.widget<FilledButton>(
-      find.byKey(const Key('register-continue'))).onPressed, isNull);
-    expect(gateway.checks, 1);
-    await checkId(tester);
-    expect(gateway.checks, 2);
-  });
-
-  testWidgets('no registered branch prevents identity screening', (tester) async {
-    final gateway = MockIdentityGateway();
-    await showForm(tester, gateway, staff: const StaffSession(
-      role: 'LOAN_OFFICER', companyId: 'synthetic-company',
-      branchIds: [], companyWide: false,
-    ));
-    expect(find.textContaining('authorized registration branch'), findsOneWidget);
-    expect(tester.widget<FilledButton>(
-      find.byKey(const Key('register-check-national-id'))).onPressed, isNull);
-    expect(gateway.checks, 0);
-  });
-}
-)));
+    expect(gateway.submissionKeys[0], matches(RegExp(r'^[0-9a-f]{64}$')));
     expect(gateway.submissions[0]['national_id'], 'SYNTHETIC-NATIONAL-ID');
     expect(gateway.submissions[0]['employer_group_id'],
         '123e4567-e89b-42d3-a456-426614174222');
