@@ -11,7 +11,11 @@ const assigned = StaffSession(
   branchIds: ['synthetic-branch'], companyWide: false,
 );
 
-class MockIdentityGateway implements StaffGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway {
+class MockIdentityGateway implements StaffGateway, StaffNationalIdGateway, StaffRegistrationReadinessGateway, StaffRegistrationEmployerGateway, StaffRegistrationBranchGateway, StaffNewClientCreationGateway {
+  final bool released;
+  final bool failFirstSave;
+  final List<String> submissionKeys = [];
+  final List<Map<String, dynamic>> submissions = [];
   bool match;
   bool fail;
   int checks = 0;
@@ -36,12 +40,30 @@ class MockIdentityGateway implements StaffGateway, StaffNationalIdGateway, Staff
   @override
   Future<StaffRegistrationReadiness> registrationReadiness() async {
     readinessChecks++;
-    return const StaffRegistrationReadiness(
-      registrationAvailable: false, canCreateClient: false,
-      requiresIdentityApproval: true, requiresReleaseApproval: true,
+    return StaffRegistrationReadiness(
+      registrationAvailable: released, canCreateClient: released,
+      requiresIdentityApproval: !released, requiresReleaseApproval: !released,
     );
   }
-  MockIdentityGateway({this.match = false, this.fail = false});
+  MockIdentityGateway({this.match = false, this.fail = false,
+    this.released = false, this.failFirstSave = false});
+
+  @override
+  Future<StaffCreatedClientReceipt> createNewClient({
+    required Map<String, dynamic> completePayload,
+    required String idempotencyKey,
+  }) async {
+    if (!released) throw StateError('Unexpected submission while disabled');
+    submissionKeys.add(idempotencyKey);
+    submissions.add(Map<String, dynamic>.from(completePayload));
+    if (failFirstSave && submissions.length == 1) {
+      throw StateError('Synthetic interrupted response');
+    }
+    return const StaffCreatedClientReceipt(
+      clientAccountId: '123e4567-e89b-42d3-a456-426614174333',
+      replayed: true,
+    );
+  }
 
   @override
   Future<StaffNationalIdCheck> checkNationalId({
@@ -268,6 +290,100 @@ void main() {
     expect(find.byKey(const Key('register-review-summary')), findsOneWidget);
     expect(find.textContaining('SYNTHETIC-NATIONAL-ID'), findsNothing);
     expect(find.text('Submit registration — unavailable'), findsOneWidget);
+  });
+
+  testWidgets('approved Save Client retries same payload and key, then locks form',
+      (tester) async {
+    final gateway = MockIdentityGateway(released: true, failFirstSave: true);
+    await showForm(tester, gateway);
+    await unlock(tester, gateway);
+    expect(find.text('Step 2 of 6'), findsOneWidget);
+    expect(find.byKey(const Key('register-branch')), findsOneWidget);
+    expect(find.text('Maseru test branch'), findsOneWidget);
+    expect(find.byKey(const Key('register-find-existing-client')), findsNothing);
+    await enter(tester, 'first-name', 'Palesa');
+    await enter(tester, 'last-name', 'Mokoena');
+    await enter(tester, 'phone', '59000000');
+    await continueStep(tester);
+    expect(find.text('Identity and address'), findsOneWidget);
+    await enter(tester, 'date-of-birth', '1990-01-01');
+    await enter(tester, 'district', 'Maseru');
+    await continueStep(tester);
+    expect(find.text('Employment and loans'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('register-employment-type')));
+    await tester.tap(find.byKey(const Key('register-employment-type')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Government').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('register-employer-group')));
+    await tester.tap(find.byKey(const Key('register-employer-group')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Synthetic employer group').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('register-cdas-employee-number')), findsOneWidget);
+    await enter(tester, 'monthly-income', '1250.00');
+    await continueStep(tester);
+    expect(find.text('Banking details'), findsOneWidget);
+    await continueStep(tester);
+    expect(find.text('Consent and review'), findsOneWidget);
+    expect(find.text('Step 6 of 6'), findsOneWidget);
+    expect(gateway.readinessChecks, 1);
+    final review = find.byKey(const Key('register-review'));
+    await tester.scrollUntilVisible(review, 180,
+      scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(review);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(OutlinedButton, 'Save Client');
+    await tester.scrollUntilVisible(save, 180,
+      scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(save);
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(save).onPressed, isNotNull);
+    expect(gateway.submissions, isEmpty);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(gateway.submissions.length, 1);
+    expect(find.byKey(const Key('register-save-error')), findsOneWidget);
+    expect(find.byKey(const Key('register-save-success')), findsNothing);
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(gateway.submissions.length, 2);
+    expect(gateway.submissions[1], gateway.submissions[0]);
+    expect(gateway.submissionKeys[1], gateway.submissionKeys[0]);
+    expect(gateway.submissionKeys[0], matches(RegExp(r'^[0-9a-f]{64} a previous successful check', (tester) async {
+    final gateway = MockIdentityGateway();
+    await showForm(tester, gateway);
+    await unlock(tester, gateway);
+    await tester.tap(find.text('Previous'));
+    await tester.pumpAndSettle();
+    await enter(tester, 'national-id', 'DIFFERENT-SYNTHETIC-ID');
+    expect(tester.widget<FilledButton>(
+      find.byKey(const Key('register-continue'))).onPressed, isNull);
+    expect(gateway.checks, 1);
+    await checkId(tester);
+    expect(gateway.checks, 2);
+  });
+
+  testWidgets('no registered branch prevents identity screening', (tester) async {
+    final gateway = MockIdentityGateway();
+    await showForm(tester, gateway, staff: const StaffSession(
+      role: 'LOAN_OFFICER', companyId: 'synthetic-company',
+      branchIds: [], companyWide: false,
+    ));
+    expect(find.textContaining('authorized registration branch'), findsOneWidget);
+    expect(tester.widget<FilledButton>(
+      find.byKey(const Key('register-check-national-id'))).onPressed, isNull);
+    expect(gateway.checks, 0);
+  });
+}
+)));
+    expect(gateway.submissions[0]['national_id'], 'SYNTHETIC-NATIONAL-ID');
+    expect(gateway.submissions[0]['employer_group_id'],
+        '123e4567-e89b-42d3-a456-426614174222');
+    expect(find.byKey(const Key('register-save-success')), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(save).onPressed, isNull);
   });
 
   testWidgets('editing ID invalidates a previous successful check', (tester) async {
