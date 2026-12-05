@@ -31,6 +31,72 @@ jobs:
       - name: Test fail-closed gateway
         run: python -m pytest -q backend/tests
 
+  registration-gateway-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build disposable gateway images
+        run: |
+          set -euo pipefail
+          docker build -f Dockerfile.gateway -t batlokoa-recovery-closed:local .
+          # Temporary derivative only; no registry login or publishing.
+          docker build --network=none --pull=false -t batlokoa-recovery-enabled:local -f - . <<'DOCKER'
+          FROM batlokoa-recovery-closed:local
+          USER root
+          RUN python -c 'from pathlib import Path; p=Path("/srv/backend/app/staff_registration_command_routes.py"); s=p.read_text(); old="    return False"+chr(10); assert s.count(old)==1; p.write_text(s.replace(old,"    return True"+chr(10),1))'
+          USER 10001:10001
+          DOCKER
+      - name: Rehearse isolated gateway replacement and fail-closed recovery
+        run: |
+          set -euo pipefail
+          name="batlokoa-registration-recovery-ci"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          start() {
+            docker run -d --name "$name" --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges "$1"
+            test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none
+            for attempt in $(seq 1 45); do
+              if docker exec "$name" python -c 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8000/healthz",timeout=2).status == 200'; then
+                return 0
+              fi
+              sleep 2
+            done
+            docker logs --tail=60 "$name"
+            return 1
+          }
+          assert_gate() {
+            docker exec "$name" python -c "from backend.app.staff_registration_command_routes import production_registration_approved; assert production_registration_approved() is $1"
+          }
+          assert_no_write() {
+            docker exec -i "$name" python - <<'PY'
+          import urllib.request, urllib.error
+          req = urllib.request.Request(
+              "http://127.0.0.1:8000/api/v1/staff/clients/register",
+              data=b'{}', headers={"Content-Type": "application/json"}, method="POST",
+          )
+          try:
+              urllib.request.urlopen(req, timeout=5)
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503, exc.code
+          else:
+              raise AssertionError("Registration unexpectedly accepted")
+          PY
+          }
+          start batlokoa-recovery-enabled:local
+          enabled_id="$(docker inspect -f '{{.Id}}' "$name")"
+          assert_gate True
+          # Even the temporary enabled gate has no upstream, credentials,
+          # staff session or network. It must reject the synthetic request.
+          assert_no_write
+          docker rm -f "$name"
+          start batlokoa-recovery-closed:local
+          closed_id="$(docker inspect -f '{{.Id}}' "$name")"
+          test "$enabled_id" != "$closed_id"
+          test "$(docker inspect -f '{{.Config.Image}}' "$name")" = batlokoa-recovery-closed:local
+          assert_gate False
+          assert_no_write
+          echo "PASS: isolated gateway replacement restored the disabled gate and healthy HTTP service."
+
   postgres-link-store:
     runs-on: ubuntu-latest
     timeout-minutes: 12
