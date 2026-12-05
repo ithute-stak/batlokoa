@@ -8,8 +8,8 @@ import 'bfs_responsive.dart';
 import 'bfs_widgets.dart';
 import 'staff_client_directory_screen.dart';
 
-/// Local-only assisted registration preparation. There are deliberately no
-/// POST calls, persistence, drafts in storage, or registration confirmations.
+/// Staff registration with local in-memory review and release-gated submission.
+/// A successful receipt is shown only after confirmed LoanHub creation.
 class StaffClientRegistrationScreen extends StatefulWidget {
   final StaffSession staff;
   final StaffGateway gateway;
@@ -497,7 +497,7 @@ class _StaffClientRegistrationScreenState
   }
 
   // Build the same full contract the reviewed LoanHub new-only writer expects.
-  // Local-only: this is deliberately NOT submitted, cached or logged.
+  // Keep in memory; submit only on the explicit release-gated Save Client action.
   Map<String, dynamic> _completeRegistrationPayload() {
     if (_branch == null) {
       throw const FormatException('An authorized branch is required');
@@ -603,7 +603,7 @@ class _StaffClientRegistrationScreenState
       }
       setState(() => _serverResult =
           'Server validation completed. Identity and legacy record review '
-          'are still required. Submission remains unavailable.');
+          'are still required. No client was created by validation.');
     } catch (_) {
       if (mounted) setState(() => _serverResult =
           'Server validation unavailable. No client was registered.');
@@ -886,8 +886,8 @@ class _StaffClientRegistrationScreenState
             }),
             _loanHubEmployerPicker(),
             if (_choice['employment_type'] == 'government')
-              _extraField('cdas_employee_number',
-                  'Government employee / CDAS number (optional)'),
+              const BfsPanel(child: Text(
+                'CDAS payroll details are deferred to a separate approved workflow.')),
           ] else if (_choice['employment_status'] == 'self_employed')
             _extraField('employment_type', 'Work type / business activity'),
           _extraField('job_title', 'Job title'),
@@ -949,9 +949,9 @@ class _StaffClientRegistrationScreenState
         ]);
       default:
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const BfsPanel(child: Text('Review the collected details and '
-              'record the client’s explicit consent. The account is not '
-              'created by this preparation-only workflow.')),
+          BfsPanel(child: Text(_registrationAvailable
+              ? 'Review the details and consent, then save the new client in LoanHub.'
+              : 'Review the details and consent. Saving remains disabled until release approval.')),
           const SizedBox(height: 17),
           Text('Client: ' + _firstName.text.trim() + ' ' +
                   _lastName.text.trim(),
@@ -1006,9 +1006,8 @@ class _StaffClientRegistrationScreenState
                 const Text('Review ready', style: TextStyle(
                     fontWeight: FontWeight.w800)),
                 const SizedBox(height: 8),
-                const Text('Identity and historical duplicates must be '
-                    'independently reviewed. This does not create a client '
-                    'or initiate a loan.'),
+                const Text('LoanHub repeats identity and historical duplicate checks '
+                    'when saving. Review alone does not create a client or initiate a loan.'),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   key: const Key('register-server-preflight'),
@@ -1049,9 +1048,12 @@ class _StaffClientRegistrationScreenState
                 ? 'Save Client' : 'Submit registration — unavailable'),
           ),
           if (_saveError != null) Text(_saveError!, key: const Key('register-save-error')),
-          if (_receipt != null)
+          if (_receipt != null) ...[
             const Text('Client successfully registered in LoanHub.',
                 key: Key('register-save-success')),
+            Text('Client account reference: ${_receipt!.clientAccountId}',
+                key: const Key('register-save-reference')),
+          ],
         ]);
     }
   }
@@ -1134,8 +1136,10 @@ class _StaffClientRegistrationScreenState
             style: TextStyle(fontWeight: FontWeight.w700))),
         ]),
         const SizedBox(height: 6),
-        const Text('Information remains in this session. Permanent registration is not yet enabled.',
-          style: TextStyle(fontSize: 12, color: BatlokoaDesign.secondaryInk)),
+        Text(_registrationAvailable
+            ? 'Details remain in this session until you save the client in LoanHub.'
+            : 'Information remains in this session. Permanent registration is not yet enabled.',
+          style: const TextStyle(fontSize: 12, color: BatlokoaDesign.secondaryInk)),
       ],
     ),
   );
@@ -1150,8 +1154,9 @@ class _StaffClientRegistrationScreenState
           Text('Step ${_step + 2} of ${_steps.length + 1}',
             style: const TextStyle(color: BatlokoaDesign.primary,
               fontWeight: FontWeight.w800)),
-          const BfsPill(label: 'PREPARATION ONLY',
-            color: BatlokoaDesign.primaryDark, background: Color(0xFFFFE5E7)),
+          BfsPill(label: _receipt != null ? 'REGISTERED' : _registrationAvailable
+              ? 'REGISTRATION AVAILABLE' : 'PREPARATION ONLY',
+            color: BatlokoaDesign.primaryDark, background: const Color(0xFFFFE5E7)),
         ]),
       const SizedBox(height: 10),
       LinearProgressIndicator(value: (_step + 2) / (_steps.length + 1),

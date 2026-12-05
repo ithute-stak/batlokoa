@@ -259,7 +259,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Synthetic employer group').last);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('register-cdas-employee-number')), findsOneWidget);
+    expect(find.byKey(const Key('register-cdas-employee-number')), findsNothing);
+    expect(find.textContaining('CDAS payroll details are deferred'), findsOneWidget);
     await enter(tester, 'monthly-income', '1250.00');
     await continueStep(tester);
     expect(find.text('Banking details'), findsOneWidget);
@@ -320,7 +321,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Synthetic employer group').last);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('register-cdas-employee-number')), findsOneWidget);
+    expect(find.byKey(const Key('register-cdas-employee-number')), findsNothing);
+    expect(find.textContaining('CDAS payroll details are deferred'), findsOneWidget);
     await enter(tester, 'monthly-income', '1250.00');
     await continueStep(tester);
     expect(find.text('Banking details'), findsOneWidget);
@@ -328,6 +330,7 @@ void main() {
     expect(find.text('Consent and review'), findsOneWidget);
     expect(find.text('Step 6 of 6'), findsOneWidget);
     expect(gateway.readinessChecks, 1);
+    expect(find.widgetWithText(BfsPill, 'REGISTRATION AVAILABLE'), findsOneWidget);
     final review = find.byKey(const Key('register-review'));
     await tester.scrollUntilVisible(review, 180,
       scrollable: find.byType(Scrollable).first);
@@ -360,6 +363,8 @@ void main() {
         '123e4567-e89b-42d3-a456-426614174222');
     expect(find.byKey(const Key('register-save-success')), findsOneWidget);
     expect(tester.widget<OutlinedButton>(save).onPressed, isNull);
+    expect(find.textContaining('123e4567-e89b-42d3-a456-426614174333'), findsOneWidget);
+    expect(find.widgetWithText(BfsPill, 'REGISTERED'), findsOneWidget);
   });
 
   testWidgets('editing ID invalidates a previous successful check', (tester) async {
