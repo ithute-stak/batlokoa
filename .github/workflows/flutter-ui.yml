@@ -163,6 +163,9 @@ jobs:
       - name: Test responsive navigation and app screens
         run: flutter test
 
+      - name: Compile separate borrower web portal
+        run: flutter build web --release --target lib/borrower_web.dart --output build/borrower
+
       - name: Build web UI
         run: flutter build web --release
 
@@ -282,3 +285,4 @@ jobs:
               context.close()
               browser.close()
           PY
+
