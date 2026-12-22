@@ -116,10 +116,22 @@ def run():
         args=dict(target=draft["id"],confirm=draft["application_reference"])
         call("submit",409,**args)
         print("PASS: verified staff sign-in, directory, product, branch draft and KYC rejection")
+        review=call("kyc",target=person["id"])
+        assert review["status"]=="not_started" and review["eligible"]
+        checks=dict(target=person["id"],confirm=person["account_reference"],revision=review["revision"],
+                    evidence="SYNTHETIC-CASE-1",identity_verified=True,address_verified=True,
+                    phone_verified=True,screening_clear=True)
+        call("verify-kyc",422,**dict(checks,phone_verified=False))
+        call("verify-kyc",409,**dict(checks,revision="stale"))
+        assert call("verify-kyc",**checks)["status"]=="verified"
+        call("verify-kyc",409,**checks)
+        from database.models.audit_log import AuditLog
         with SessionLocal() as db:
-            db.add(BorrowerKYCProfile(company_id=company,borrower_id=borrower,status="verified",
-                                      identity_verified=True,address_verified=True,phone_verified=True))
-            db.commit()
+            audit=db.query(AuditLog).filter_by(action="company_client.kyc_verified",company_id=company).one()
+            assert audit.event_data["evidence_reference"]==checks["evidence"]
+            profile=db.query(BorrowerKYCProfile).filter_by(borrower_id=borrower).one()
+            assert profile.reviewed_by_user_id==audit.user_id and profile.reviewed_at
+        print("PASS: manager KYC verification, audit, incomplete checks and replay rejection")
         assert call("submit",**args)["status"]=="submitted"
         assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
         assert call("applications")["rows"][0]["id"]==draft["id"]

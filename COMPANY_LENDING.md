@@ -69,3 +69,13 @@ POST loans/{loan_id}/early-settlements/{settlement_id}/pay
 GET loans/reports/loan-cash-statement.pdf
 GET loans/reports/monthly-payments.pdf
 ```
+
+## Client verification
+
+Requires LoanHub #972 before enabling the review UI. Open Clients → Open → KYC review.
+GET and PATCH company-clients/{account_id}/kyc-review are scoped to the active account.
+Only a company owner, owner copy or administrator in origination or full mode can
+record a completed review. Check the original evidence and screening results externally.
+Use a case reference only. The reference is audited and does not upload documents
+or perform automated verification. Escalate expired, failed, flagged and conflicting
+company profiles. Refresh after a stale review. Verification does not submit or approve a loan.

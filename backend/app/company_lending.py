@@ -57,6 +57,11 @@ class Command(BaseModel):
     evidence: str = Field(default="", max_length=120)
     confirm: str = Field(default="", max_length=150)
     acknowledged: bool = Field(default=False, strict=True)
+    revision: str = Field(default="", max_length=100)
+    identity_verified: bool = Field(default=False, strict=True)
+    address_verified: bool = Field(default=False, strict=True)
+    phone_verified: bool = Field(default=False, strict=True)
+    screening_clear: bool = Field(default=False, strict=True)
     expected_balance: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
     period: date | None = None
     name: str = Field(default="", max_length=150)
@@ -173,7 +178,7 @@ class Desk:
         can_write = self.mode in ("origination", "full")
         cash = self.mode in ("cash", "full")
         if op == "access":
-            return {"role":self.role, "wide":self.wide, "write":can_write, "cash":cash,
+            return {"verify_kyc":can_write and self.role in MANAGERS, "role":self.role, "wide":self.wide, "write":can_write, "cash":cash,
                     "analyst":self.role in ANALYSTS, "voter":self.role in VOTERS,
                     "finance":self.role in FINANCE, "cashier":self.role in CASHIERS, "lender":self.role in LENDERS,
                     "configure":self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}}
@@ -201,6 +206,23 @@ class Desk:
             loan=self.call("loans/by-reference/"+q.search)
             require(loan["loan_reference"].upper()==q.search.upper(),403)
             return self.facility(loan)
+        if op in ("kyc", "verify-kyc"):
+            write = op == "verify-kyc"
+            if write:
+                require(can_write and self.role in MANAGERS, 403)
+            client = self.one("clients", q.target)
+            require(client["status"] == "active", 409)
+            path = f"company-clients/{q.target}/kyc-review"
+            if write:
+                require(q.confirm == client["account_reference"], 409)
+                require(q.revision and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{3,119}", q.evidence))
+                require(q.identity_verified and q.address_verified and q.phone_verified and q.screening_clear)
+                body = pick(q.model_dump(), "revision evidence identity_verified address_verified phone_verified screening_clear")
+                result = self.call(path, "PATCH", dict(body, account_reference=q.confirm))
+            else:
+                result = self.call(path)
+            self.scope(result, "clients", q.target)
+            return pick(result, "status eligible identity_verified address_verified phone_verified reviewed_at expires_at revision")
         if op=="client-loans":
             client=self.one("clients",q.target)
             borrower=canonical(client["borrower_id"])

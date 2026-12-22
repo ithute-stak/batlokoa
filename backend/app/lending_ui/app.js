@@ -42,7 +42,7 @@ async function call(op,payload={},pdf=false){
 }
 function details(obj){
  const list=el('dl');for(const [k,v] of Object.entries(obj)){
- if(k==='id'||k==='schedule'||v==null)continue;
+ if(k==='revision'||k==='id'||k==='schedule'||v==null)continue;
  list.append(el('dt',pretty(k)),el('dd',value(k,v)))
  }return list
 }
@@ -159,6 +159,21 @@ async function openRow(r,fromClient=false){
  const doc=(op,name)=>add(name,()=>call(op,{target},true));
  const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
  let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
+ if(view==='clients'&&r.status==='active')add('KYC review',async()=>{
+ const review=await call('kyc',{target});
+ const items=[details(r),details(review)];
+ if(review.eligible===true&&a.verify_kyc){
+ items.push(el('p','Verify only after checking the supporting records. Enter the case reference without personal details.'),
+ controls(button('Record verification',()=>form('Verify KYC',r,'verify-kyc',[
+ ['evidence','Evidence reference (4–120 characters)'],
+ ['identity_verified','I checked identity documents','checkbox'],
+ ['address_verified','I confirmed the current address','checkbox'],
+ ['phone_verified','I confirmed the phone number','checkbox'],
+ ['screening_clear','I reviewed screening and found no unresolved alerts','checkbox']
+ ],{revision:review.revision}))));
+ }else if(review.status!=='verified')items.push(el('p','Refer this review to an authorised manager or compliance officer.'));
+ show('KYC · '+r.full_name,...items)
+ });
  if(view==='clients')add('Client loans',async()=>{
  const data=await call('client-loans',{target});
  show('Loans · '+r.full_name,data.rows.length?table(data.rows,views.loans[1],loan=>button('Open',()=>openRow(loan,true))):el('p','No loans on this account.'))
