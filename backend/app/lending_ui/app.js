@@ -164,7 +164,7 @@ async function underwriting(row){
 }
 function form(title,row,op,fields,extra={}){
  const box=el('div'),inputs={},summary=details(row);
- const ref=row.case_reference||row.application_reference||row.loan_reference||row.account_reference||row.name;
+ const ref=row.contract_number||row.case_reference||row.application_reference||row.loan_reference||row.account_reference||row.name;
  for(const [k,label,kind,options] of fields){
  const input=el(kind==='select'?'select':kind==='textarea'?'textarea':'input');
  if(input.tagName==='INPUT')input.type=kind||'text';
@@ -271,7 +271,19 @@ async function openRow(r,fromClient=false){
  if(a.voter){act('Cast vote','vote',[select('choice','Decision',['approve','reject','abstain']),reason]);act('Finalize from votes','finalize',[reason])}
  }}
  if(view==='products'&&a.configure&&a.write)act(r.is_active?'Deactivate product':'Activate product',r.is_active?'deactivate':'activate');
- if(view==='contracts')doc('contract-pdf','Contract PDF');
+ if(view==='contracts'){
+ doc('contract-pdf','Contract PDF');
+ if(a.write&&a.wide&&a.voter&&r.status==='borrower_signed')add('Review for countersignature',async()=>{
+ const data=await call('company-review',{target});
+ const bytes=Uint8Array.from(atob(data.pdf),ch=>ch.charCodeAt(0));
+ const link=el('a');link.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+ link.download='Agreement-v'+r.version+'.pdf';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+ form('Countersign agreement',r,'company-sign',[
+ ['name','Your registered full name'],
+ ['acknowledged','I reviewed this downloaded agreement and sign it electronically for the company. This does not authorise payment.','checkbox']
+ ],{quote:data.review_id,version:r.version})
+ })
+ }
  if(['loans','overdue'].includes(view)){
  children.push(el('h3','Current repayment schedule'),table(r.schedule,'installment_number due_date total_due paid_amount status',a.write&&a.lender?i=>['paid','waived'].includes(i.status)?el('span','—'):button('Change date',()=>form('Change instalment '+i.installment_number,r,'reschedule',[['period','Agreed due date','date'],['note','Agreement note','textarea']],{quote:i.id})):null));
  for(const op of ['loan-information','repayment-schedule','payment-history'])doc(op,pretty(op.replaceAll('-',' '))+' PDF');

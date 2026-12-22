@@ -38,6 +38,7 @@ class SessionGrant:
 class ActiveSession:
     context: CustomerContext
     central_sid: UUID
+    expires_at: datetime | None = None
 
 
 def cookie_headers(grant: SessionGrant) -> tuple[str, str]:
@@ -136,7 +137,7 @@ class PostgresSessionStore:
         async with self._pool.acquire() as connection:
             row = await connection.fetchrow(
                 f"""SELECT l.issuer,l.subject,l.tenant_id,l.borrower_id,
-                           s.central_sid,s.csrf_sha256
+                           s.central_sid,s.csrf_sha256,s.expires_at
                 FROM {self._sessions} s
                 JOIN {self._links} l ON l.id=s.link_id
                 WHERE s.token_sha256=$1 AND s.revoked_at IS NULL
@@ -159,7 +160,7 @@ class PostgresSessionStore:
                 customer_id=str(row["borrower_id"]),
                 auth_subject=row["subject"],
             ),
-            central_sid=row["central_sid"],
+            central_sid=row["central_sid"], expires_at=row.get("expires_at"),
         )
 
     async def revoke(self, token: str) -> bool:

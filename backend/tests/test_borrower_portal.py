@@ -101,3 +101,45 @@ def test_wrong_scope_or_failure(case):
     case.status = 302
     assert case.client.get(BASE).status_code == 503
     assert len(case.seen) == 3
+
+
+def test_agreement_gate_and_revocation(case):
+    from dataclasses import replace
+
+    item = {"id":str(uuid4()),"reference":"L1","number":"DEMO-1","status":"awaiting_signatures",
+            "version":1,"can_sign":True,"company_signed_at":None,"borrower_signed_at":None}
+    proof = str(uuid4())
+    def hub(request):
+        case.seen.append(request)
+        return httpx.Response(200,json=dict(company_id=str(case.company),borrower_id=str(case.borrower),
+            review_id=proof,agreement=item,pdf="JVBERi0xLjQ=",internal="private"))
+    state=case.app.state
+    state.borrower_portal=replace(state.borrower_portal,applications=False,transport=httpx.MockTransport(hub))
+    view=BASE+"/agreements/review"
+    sign=BASE+"/agreements/sign"
+    fields=dict(id=item["id"],version=1,review_id=proof,signature_name="Demo Customer",consent=True)
+    data=case.client.post(view,json={"id":item["id"]}).json()
+    assert data["agreement"]["can_sign"] is False and "internal" not in data and "borrower_id" not in data
+    assert case.client.post(sign,json=fields).status_code==503
+    state.borrower_portal=replace(state.borrower_portal,signing=True)
+    assert case.client.post(POST,json=case.payload).status_code==503
+    assert case.client.post(sign,json=dict(fields,consent=False)).status_code==422
+    assert case.client.post(sign,json=dict(fields,company_id=str(uuid4()))).status_code==422
+    assert case.client.post(sign,json=fields,headers={"x-csrf-token":"bad"}).status_code==403
+    assert case.client.post(sign,json=fields).status_code==200
+    assert case.seen[-1].url.path.endswith("/agreements/"+item["id"]+"/sign")
+    case.active=False
+    assert case.client.post(view,json={"id":item["id"]}).status_code==403
+    assert case.client.post(sign,json=fields).status_code==403
+    assert len(case.seen)==2
+
+
+def test_isolated_customer_app_has_no_staff_or_cash_routes(case):
+    from backend.app.borrower_auth import customer_app
+
+    app=customer_app(auth=case.app.state.auth_route_config,company=case.company,
+                     hub_origin="https://hub.example",hub_public_key=object(),token_for=lambda *_: None)
+    with TestClient(app,base_url=ORIGIN) as browser:
+        for endpoint in ("/api/v1/staff/lending/repay","/api/v1/staff/lending/disburse",
+                         BASE+"/repay",BASE+"/disburse",BASE+"/approve"):
+            assert browser.post(endpoint,json={}).status_code==404

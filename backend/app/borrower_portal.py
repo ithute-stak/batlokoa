@@ -1,6 +1,7 @@
 """Batlokoa web loans. The session store and borrower grant broker own identity."""
 from dataclasses import dataclass
-from datetime import date
+import base64
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -25,6 +26,7 @@ class Portal:
     tokens: GuardedBorrowerTokenSource
     applications: bool = False
     transport: httpx.AsyncBaseTransport | None = None
+    signing: bool = False
 
     def __post_init__(self):
         parts = urlsplit(self.origin)
@@ -58,7 +60,36 @@ class Loan(BaseModel):
     schedule: list[Instalment]
 
 
+class Agreement(BaseModel):
+    id: UUID
+    reference: str
+    number: str
+    status: Literal["awaiting_signatures", "borrower_signed", "company_signed", "signed"]
+    version: StrictInt
+    borrower_signed_at: datetime | None
+    company_signed_at: datetime | None
+    can_sign: bool = Field(strict=True)
+
+
+class Review(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+
+
+class Signature(Review):
+    review_id: UUID
+    version: StrictInt = Field(gt=0)
+    signature_name: str = Field(min_length=2, max_length=200)
+    consent: bool = Field(strict=True)
+
+
 class Application(BaseModel):
+    created_at: datetime | None = None
+    submitted_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    approved_at: datetime | None = None
+    rejected_at: datetime | None = None
+    approved_minor: Money | None = None
     reference: str
     status: str
     amount_minor: Money
@@ -79,7 +110,17 @@ class Scope(BaseModel):
     borrower_id: UUID
 
 
+class Signed(Scope):
+    agreement: Agreement
+
+
+class Delivered(Signed):
+    review_id: UUID
+    pdf: str = Field(max_length=14000000)
+
+
 class Portfolio(Scope):
+    agreements: list[Agreement] = Field(default_factory=list)
     product: Product | None
     loans: list[Loan]
     applications: list[Application]
@@ -93,14 +134,19 @@ def reply(status, body):
     return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+@router.post("/agreements/review")
+@router.post("/agreements/sign")
 @router.get("")
 @router.post("/applications")
 async def portal(request: Request):
     config = getattr(request.app.state, "borrower_portal", None)
     auth = getattr(request.app.state, "auth_route_config", None)
     write = request.method == "POST"
+    action = request.url.path.rsplit("/", 1)[-1]
+    agreement = action in ("review", "sign")
     if (not isinstance(config, Portal) or not isinstance(auth, AuthRouteConfig)
-            or (write and config.applications is not True)):
+            or (action == "applications" and config.applications is not True)
+            or (action == "sign" and config.signing is not True)):
         return reply(503, {"code": "DISABLED"})
     origin = auth.public_origin.rstrip("/")
     csrf = request.cookies.get("__Host-batlokoa_csrf", "")
@@ -120,7 +166,22 @@ async def portal(request: Request):
             return reply(403, {"code": "FORBIDDEN"})
         borrower = UUID(context.customer_id)
         body = None
-        if write:
+        suffix = ""
+        model = Portfolio
+        if agreement:
+            try:
+                item = (Signature if action=="sign" else Review).model_validate_json(await request.body())
+            except ValidationError:
+                return reply(422, {"code":"INVALID_AGREEMENT"})
+            suffix = f"/agreements/{item.id}/{action}"
+            model = Delivered if action=="review" else Signed
+            if action=="sign":
+                if not item.consent:
+                    return reply(422, {"code":"CONSENT_REQUIRED"})
+                body = item.model_dump(mode="json",exclude={"id"})
+        elif write:
+            suffix = "/applications"
+            model = Receipt
             try:
                 proposal = Proposal.model_validate_json(await request.body())
             except ValidationError:
@@ -130,22 +191,35 @@ async def portal(request: Request):
         token = await run_in_threadpool(config.tokens, str(config.company), str(borrower))
         if not token:
             return reply(403, {"code": "FORBIDDEN"})
-        url = config.origin + "/api/v1/borrower-portal" + ("/applications" if write else "")
+        url = config.origin + "/api/v1/borrower-portal" + suffix
         async with httpx.AsyncClient(transport=config.transport, trust_env=False, timeout=10,
                                      follow_redirects=False) as client:
             result = await client.request(request.method, url, json=body,
                                           headers={"Authorization": f"Bearer {token}"})
-        if result.status_code in (401, 403, 409, 422):
+        if result.status_code in (401, 403, 404, 409, 422, 429):
             return reply(result.status_code, {"code": "REQUEST_DENIED"})
-        if result.status_code != 200 or len(result.content) > 2_000_000:
+        if result.status_code != 200 or len(result.content) > (14_100_000 if agreement else 2_000_000):
             raise ValueError
-        data = (Receipt if write else Portfolio).model_validate_json(result.content)
+        data = model.model_validate_json(result.content)
         if data.company_id != config.company or data.borrower_id != borrower:
             raise ValueError
         public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
+        if agreement:
+            if data.agreement.id != item.id:
+                raise ValueError
+            if action=="review" and not base64.b64decode(data.pdf,validate=True).startswith(b"%PDF-"):
+                raise ValueError
+            if config.signing is not True:
+                public["agreement"]["can_sign"] = False
         if not write:
+            if config.signing is not True:
+                for row in public["agreements"]:
+                    row["can_sign"] = False
             if config.applications is not True:
                 public["product"] = None
+            expiry = getattr(session, "expires_at", None)
+            public["expires_in"] = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
+                                    if expiry is not None else 60)
             public["csrf"] = csrf
         return reply(200, public)
     except Exception:
@@ -153,7 +227,7 @@ async def portal(request: Request):
 
 
 def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
-                     public_key, token_for, applications: bool = False):
+                     public_key, token_for, applications: bool = False, signing: bool = False):
     """Install at startup with an existing OIDC session store and borrower token vault."""
     from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
     from .loanhub_identity_verifier import LoanHubIdentityVerifier
@@ -174,5 +248,5 @@ def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
     verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
                                       resolve_remote_borrower_context=account_context)
     broker = LoanHubBorrowerGrantBroker(token_for=token_for, verify_token_for=verifier)
-    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications)
+    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications, signing=signing)
     app.state.auth_route_config = auth

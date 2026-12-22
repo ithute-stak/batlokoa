@@ -80,6 +80,7 @@ class Command(BaseModel):
     policy_id: UUID | None = None
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    version: StrictInt | None = Field(default=None, gt=0)
     target: UUID | None = None
     product: UUID | None = None
     quote: UUID | None = None
@@ -347,6 +348,22 @@ class Desk:
                              params={"period":q.choice,"start":q.period.isoformat()}, pdf=True)
         require(q.target)
         uid = str(q.target)
+        if op in ("company-review","company-sign"):
+            require(can_write and self.role in MANAGERS and self.wide,403)
+            contract = next((row for row in self.listing("contracts",q)["rows"] if row["id"]==uid),None)
+            require(contract and contract["status"]=="borrower_signed",409)
+            path=f"borrower-portal/company/agreements/{uid}/"
+            body=None
+            if op=="company-sign":
+                require(q.confirm==contract["contract_number"] and q.version==contract["version"],409)
+                require(q.quote and q.acknowledged and len(q.name)>=2)
+                body=dict(review_id=str(q.quote),version=q.version,signature_name=q.name,consent=True)
+            data=self.call(path+op.split("-")[1],"POST",body)
+            require(data["company_id"]==self.company and data["agreement"]["id"]==uid,403)
+            if op=="company-review":
+                require(data["agreement"]["can_sign"] is True and data["agreement"]["version"]==contract["version"],409)
+                return pick(data,"review_id pdf")
+            return pick(data["agreement"],"number status version company_signed_at")
         if op == "contract-pdf":
             require(self.role in LENDERS, 403)
             return self.call(f"origination/contracts/{uid}/pdf", pdf=True)
