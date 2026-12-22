@@ -28,7 +28,8 @@ def setup_desk():
 
     def fixture(request):
         path = request.url.path.removeprefix("/api/v1/")
-        c.seen.append((request.method,path,json.loads(request.content) if request.content else None))
+        c.seen.append((request.method,path,(request.content if "multipart/form-data" in request.headers.get("content-type","")
+                       else json.loads(request.content)) if request.content else None))
         assert request.headers["x-company-id"] == str(c.company)
         assert request.headers["x-active-role"] == c.role.lower()
         assert "cookie" not in request.headers
@@ -221,3 +222,75 @@ def test_kyc_scope_attestation_and_access(desk):
     desk.role = "COMPANY_OWNER"
     assert desk.client.post(BASE+"verify-kyc",json=data).json()["status"] == "verified"
     assert desk.seen[-1][2]["account_reference"] == "ACC-1"
+
+
+def prepare_journey(c):
+    person_path="company-clients/"+c.person["id"]
+    c.handlers["GET","branches/"]=[dict(id=str(c.branch),company_id=str(c.company),is_active=True,name="Main")]
+    c.handlers["POST","company-clients/assisted-onboarding"]=c.person
+    c.handlers["GET",person_path+"/profile"]=dict(client=c.person,documents=[])
+    c.handlers["POST",person_path+"/documents"]=dict(reference="FILE-1",id=str(uuid4()),document_type="payslip",
+        is_confidential=True,mime_type="application/pdf",size_bytes=100)
+    c.draft["application_type"]="new_loan"
+    path="origination/applications/"+c.draft["id"]+"/underwriting"
+    entry=dict(**c.scope,id=c.draft["id"],revision="first",policies=[dict(id=str(uuid4()),name="Example",version=1)])
+    c.handlers["GET",path]=dict(entry,latest=None)
+    c.handlers["POST",path]=dict(entry,latest=dict(policy_score="70",affordability="eligible",
+        recommendation="refer",decision_reference="DEC-TEST",internal="sensitive"))
+    contract_id=str(uuid4())
+    c.handlers["POST","origination/loans/"+c.loan["id"]+"/contract"]=dict(id=contract_id,
+        company_id=str(c.company),loan_id=c.loan["id"],contract_number="DOC-1",status="awaiting_signatures")
+    c.handlers["GET","origination/contracts/"+contract_id+"/pdf"]=b"%PDF-1.4"
+    c.app.state.lending_mode="origination"
+
+
+def test_onboarding_consent_scope_and_redaction(desk):
+    prepare_journey(desk)
+    reg=dict(branch_id=str(desk.branch),national_id="000000000019",first_name="Demo",last_name="Applicant",
+        gender="female",phone="50000018",date_of_birth="1991-01-01",district="Maseru",
+        physical_address="Sample road",employment_status="employed",monthly_income="7500",
+        existing_loan_total="0",consent_to_share_profile=True,consent_to_credit_checks=True)
+    def register(**changes):
+        return desk.client.post(BASE+"register",json=dict(registration=dict(reg,**changes),acknowledged=True))
+    assert register(branch_id=str(uuid4())).status_code==403
+    assert register(consent_to_credit_checks=False).status_code==422
+    assert register(temporary_password="spoof").status_code==422
+    result=register()
+    assert result.status_code==200 and "temporary_password" not in result.text and "national_id" not in result.text
+    assert "temporary_password" not in desk.seen[-1][2]
+    desk.app.state.lending_mode="read"
+    assert register().status_code==403
+
+
+def test_upload_scope_size_signature_and_type(desk):
+    prepare_journey(desk)
+    path=BASE+"upload/"+desk.person["id"]+"/payslip"
+    def post(data=b"%PDF-1.4",mime="application/pdf",ref="ACC-1"):
+        return desk.client.post(path,content=data,headers={"content-type":mime,"x-account-reference":ref})
+    assert post(mime="text/html").status_code==415
+    assert post(data=b"executable").status_code==422
+    assert post(data=b"x"*5242881).status_code==413
+    assert post(ref="OTHER").status_code==422
+    assert post().json()["reference"]=="FILE-1"
+    assert b"is_confidential" in desk.seen[-1][2] and b"payslip.pdf" in desk.seen[-1][2]
+    desk.app.state.lending_mode="read"
+    assert post().status_code==403
+
+
+def test_score_and_agreement_gates(desk):
+    prepare_journey(desk)
+    body=dict(target=desk.draft["id"],confirm="ORG-1",verified_income="7500",household_expenses="0",
+              existing_debt_installments="0",policy_id=str(uuid4()),evidence="CASE-1",acknowledged=True,revision="first")
+    assert desk.client.post(BASE+"score",json=dict(body,credit_score=999)).status_code==422
+    desk.role="LOAN_OFFICER"
+    assert desk.client.post(BASE+"score",json=body).status_code==403
+    desk.role="COMPANY_OWNER"
+    result=desk.client.post(BASE+"score",json=body)
+    assert result.json()["policy_score"]=="70" and "sensitive" not in result.text
+    loan=dict(target=desk.loan["id"],confirm="TEST-0001",acknowledged=True)
+    assert desk.client.post(BASE+"contract",json=loan).status_code==409
+    desk.loan["status"]="approved"
+    assert desk.client.post(BASE+"contract",json=loan).json()["status"]=="awaiting_signatures"
+    assert desk.seen[-1][2]["include_mandate"] is False
+    for op in ("repay","disburse","settle","quote"):
+        assert desk.client.post(BASE+op,json=loan).status_code==403

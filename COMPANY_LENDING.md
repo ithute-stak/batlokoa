@@ -79,3 +79,15 @@ record a completed review. Check the original evidence and screening results ext
 Use a case reference only. The reference is audited and does not upload documents
 or perform automated verification. Escalate expired, failed, flagged and conflicting
 company profiles. Refresh after a stale review. Verification does not submit or approve a loan.
+
+## Assisted lending workflow
+
+Requires LoanHub #974. Use origination mode. Keep payouts, settlement posting and repayments disabled.
+
+1. In Clients, choose Register client. Confirm the current branch, identity, contact, declared income and outstanding debt. Explain opening fees and record explicit consent. LoanHub checks for duplicates and preserves an existing borrower's financial profile. Account creation does not verify customer login. The customer must use separate identity verification and credential setup.
+2. Open Documents. Upload a private PDF, JPEG or PNG up to 5 MiB. Only validated files are available for download. Use the record reference when recording a KYC review.
+3. On a new credit origination application, choose Affordability and credit score. An analyst or manager selects an effective company policy and confirms monthly net income, expenses, debt payments and the supporting evidence reference. Refresh after edits. The budget applies to this assessment only.
+4. LoanHub requires credit consent and a fresh application-specific Experian score. Obtain the report through the authorised LoanHub process. The workspace never submits an external enquiry. Missing evidence blocks calculation. Follow any CDAS and other referral requirements. Review both the affordability result and advisory score before the committee decision.
+5. On an approved loan with a schedule, choose Generate loan agreement. Check terms and download the LoanHub PDF. Repeating the request returns the existing agreement. This does not sign the contract or add a debit mandate.
+
+The gateway uses GET branches/, POST company-clients/assisted-onboarding, GET company-clients/{id}/profile, POST company-clients/{id}/documents, GET company-clients/{id}/files/{file_id}/content and GET/POST origination/applications/{id}/underwriting. Contract generation and download use the existing origination routes.

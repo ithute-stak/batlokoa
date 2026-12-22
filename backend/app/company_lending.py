@@ -232,8 +232,8 @@ class Desk:
             require(any(b["id"] == str(reg.branch_id) for b in self.branches()), 403)
             body = reg.model_dump(mode="json", exclude_none=True)
             # Never issue reusable customer credentials to a staff browser.
-            body.update(temporary_password=secrets.token_urlsafe(32), has_existing_loans=reg.existing_loan_total>0)
-            row = self.scope(self.call("company-clients", "POST", body), "clients")
+            body["has_existing_loans"] = reg.existing_loan_total > 0
+            row = self.scope(self.call("company-clients/assisted-onboarding", "POST", body), "clients")
             require(row["branch_id"] == str(reg.branch_id), 403)
             return pick(row,"id account_reference full_name status opening_fee_amount opening_fee_currency opening_fee_status")
         client = self.one("clients", q.target)
@@ -531,8 +531,16 @@ async def upload_document(request: Request, account: UUID, category: str):
     limit = 5 * 1024 * 1024
     if category not in DOCUMENTS or mime not in TYPES:
         return Response(status_code=415, headers=NO_STORE)
-    if not request.headers.get("content-length","").isdigit() or int(request.headers["content-length"]) > limit:
+    if (not re.fullmatch(r"[0-9]{1,8}",request.headers.get("content-length",""))
+            or int(request.headers["content-length"]) > limit):
         return Response(status_code=413, headers=NO_STORE)
+    cfg = _config(request)
+    if not cfg or getattr(request.app.state, "lending_mode","") not in ("origination","full"):
+        return Response(status_code=403,headers=NO_STORE)
+    if (request.headers.get("origin") != cfg.public_origin.rstrip("/")
+            or request.headers.get("sec-fetch-site")!="same-origin"
+            or not request.cookies.get(COOKIE) or not request.headers.get("x-csrf-token")):
+        return Response(status_code=403,headers=NO_STORE)
     content = bytearray()
     async for chunk in request.stream():
         if len(content)+len(chunk)>limit:

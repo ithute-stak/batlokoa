@@ -116,6 +116,25 @@ def run():
         created=call("register",registration=registration,acknowledged=True)
         assert "national_id" not in created and created["status"]=="active"
         call("register",409,registration=registration,acknowledged=True)
+        with SessionLocal() as db:
+            old=User(phone="50000017",password_hash="unused",role=UserRole.BORROWER,is_verified=True)
+            db.add(old)
+            db.flush()
+            db.add(Person(user_id=old.id,first_name="Existing",last_name="Applicant",
+                          national_id="000000000017",date_of_birth=date(1991,1,1)))
+            existing=Borrower(user_id=old.id,employment_status=EmploymentStatus.EMPLOYED,
+                              consent_to_share_profile=True,consent_to_credit_checks=True,
+                              employer_name="Preserve",monthly_income=4000)
+            db.add(existing)
+            db.flush()
+            existing_id=existing.id
+            db.commit()
+        linked=dict(registration,national_id="000000000017")
+        call("register",409,registration=linked,acknowledged=True)
+        call("register",registration=dict(linked,phone="50000017"),acknowledged=True)
+        with SessionLocal() as db:
+            preserved=db.get(Borrower,existing_id)
+            assert preserved.employer_name=="Preserve" and preserved.monthly_income==4000
         from io import BytesIO
         from reportlab.pdfgen.canvas import Canvas
         stream=BytesIO()
@@ -214,6 +233,23 @@ def run():
             db.add(CreditBureauEnquiry(company_id=company,borrower_id=borrower,application_id=draft["id"],
                 provider="experian",enquiry_reference="SYNTHETIC",status="completed",consent_confirmed=True,
                 requested_at=now,completed_at=now,score=650,monthly_obligations=500))
+            db.commit()
+        with SessionLocal() as db:
+            report=db.query(CreditBureauEnquiry).one()
+            report.expires_at=now-timedelta(minutes=1)
+            db.commit()
+        call("score",409,**checks)
+        with SessionLocal() as db:
+            from database.models.origination import AffordabilityAssessment
+            assert db.query(AffordabilityAssessment).count()==0
+            report=db.query(CreditBureauEnquiry).one()
+            report.expires_at=now+timedelta(hours=1)
+            report.consent_confirmed=False
+            db.commit()
+        call("score",409,**checks)
+        with SessionLocal() as db:
+            assert db.query(AffordabilityAssessment).count()==0
+            db.query(CreditBureauEnquiry).one().consent_confirmed=True
             db.commit()
         result=call("score",**checks)
         assert result["bureau_score"]==650 and 0<=Decimal(result["policy_score"])<=100
