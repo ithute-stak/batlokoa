@@ -23,7 +23,9 @@ from fastapi.testclient import TestClient
 from backend.app import auth_routes, borrower_portal
 from backend.app.borrower_auth import install_borrower_auth
 from backend.app.link_store import PostgresCustomerLinkStore
-from backend.app.oidc_login import ExchangedTokens
+from backend.app.oidc_discovery import parse_discovery
+from backend.app.staging_auth_assembly import PinnedSigningKeys
+from backend.app.staging_oidc import ApprovedStagingRegistration
 
 DSN = "postgresql://pilot:local_ci_only@127.0.0.1:5432/borrower_pilot"
 if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("DATABASE_URL") != DSN
@@ -65,16 +67,20 @@ class TestIssuer:
     def get_signing_key_from_jwt(self, token):
         return SimpleNamespace(key=self.key.public_key())
 
-    async def exchange(self, *, code, code_verifier, redirect_uri):
+    async def exchange(self, request):
+        assert request.method == "POST" and str(request.url) == ISSUER + "/token"
+        body = parse_qs(request.content.decode())
+        assert body["client_id"] == [CLIENT] and body["grant_type"] == ["authorization_code"]
+        code, code_verifier, redirect_uri = [body[k][0] for k in ("code", "code_verifier", "redirect_uri")]
         params, self.params = self.params, {}
         challenge = base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).rstrip(b"=")
         assert challenge.decode() == params["code_challenge"][0]
         assert code == "test-code" and redirect_uri == WEB + "/api/v1/auth/callback"
         now = int(time.time())
         common = dict(iss=ISSUER, sub=str(self.subject), aud=CLIENT, iat=now, nbf=now, exp=now+300)
-        return ExchangedTokens(
+        return httpx.Response(200, json=dict(token_type="Bearer",
             access_token=jwt.encode(dict(common, sid=str(uuid4()), token_use="access"), self.key, algorithm="RS256"),
-            id_token=jwt.encode(dict(common, nonce=params["nonce"][0]), self.key, algorithm="RS256"))
+            id_token=jwt.encode(dict(common, nonce=params["nonce"][0]), self.key, algorithm="RS256")))
 
 
 def seed():
@@ -143,10 +149,18 @@ async def run():
     links = PostgresCustomerLinkStore(pool, schema="pilot_links")
     await links.bind_once(issuer=ISSUER, subject=str(SUBJECT), tenant_id=COMPANY,
                           borrower_id=BORROWER, proof_id="pilot-link", consent_reference="pilot-consent")
-    install_borrower_auth(app, pool=pool, issuer=ISSUER, client_id=CLIENT, public_origin=WEB,
-        authorization_endpoint=ISSUER+"/authorize", token_endpoint=ISSUER+"/token",
-        signing_keys=issuer, exchanger=issuer, transaction_key=Fernet.generate_key(),
-        company=COMPANY, hub_origin=HUB, hub_public_key=PUBLIC_KEY, applications=True,
+    registration = ApprovedStagingRegistration(
+        issuer=ISSUER, client_id=CLIENT, public_origin=WEB, batlokoa_tenant_id=COMPANY,
+        registered_callback=WEB+"/api/v1/auth/callback", registered_by_operator=True,
+        issuer_metadata_reviewed=True, proof_of_borrower_link_reviewed=True)
+    metadata = parse_discovery(dict(issuer=ISSUER, authorization_endpoint=ISSUER+"/authorize",
+        token_endpoint=ISSUER+"/token", jwks_uri=ISSUER+"/keys",
+        response_types_supported=["code"], code_challenge_methods_supported=["S256"],
+        id_token_signing_alg_values_supported=["RS256"], token_endpoint_auth_methods_supported=["none"]),
+        expected_issuer=ISSUER)
+    install_borrower_auth(app, pool=pool, registration=registration, discovered=metadata,
+        signing_keys=PinnedSigningKeys(ISSUER+"/keys", issuer), exchange_transport=httpx.MockTransport(issuer.exchange),
+        transaction_key=Fernet.generate_key(), hub_origin=HUB, hub_public_key=PUBLIC_KEY, applications=True,
         token_for=lambda c, b: token if (c, b) == (str(COMPANY), str(BORROWER)) else None,
         schema="pilot_links")
     app.state.borrower_portal = replace(app.state.borrower_portal, transport=httpx.ASGITransport(app=hub))
@@ -173,6 +187,8 @@ async def run():
         issuer.subject = SUBJECT
         result = await login()
         assert result.status_code == 303 and "HttpOnly" in result.headers["set-cookie"]
+        replay = await browser.get(result.request.url)
+        assert replay.status_code == 401
         print("PASS: PKCE, signed OIDC, unknown subject denial, session issuance")
         with patch.object(httpx.Client, "get", route_get):
             initial = await browser.get(API)
@@ -186,11 +202,15 @@ async def run():
             submit = API+"/applications"
             assert (await browser.post(submit, json=payload)).status_code == 403
             assert (await browser.post(submit, json=dict(payload, borrower_id=str(uuid4())), headers=headers)).status_code == 422
+            outside = await browser.post(submit, json=dict(payload, amount_minor=999999), headers=headers)
+            assert outside.status_code == 422
             first = await browser.post(submit, json=payload, headers=headers)
             assert first.status_code == 200, first.status_code
             retry = await browser.post(submit, json=payload, headers=headers)
             assert retry.json() == first.json()
             assert (await browser.post(submit, json=dict(payload, months=4), headers=headers)).status_code == 409
+            duplicate = await browser.post(submit, json=dict(payload, request_id=str(uuid4())), headers=headers)
+            assert duplicate.status_code == 409
             verify_queue_and_seed_ledger(first.json()["application"]["reference"], due)
             snapshot = (await browser.get(API)).json()
             assert snapshot["applications"] == [first.json()["application"]]

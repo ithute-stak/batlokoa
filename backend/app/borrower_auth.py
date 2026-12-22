@@ -1,32 +1,19 @@
-"""Compose verified OIDC sessions with a separate, lender-scoped LoanHub grant."""
-from uuid import UUID
-
-from .auth_routes import AuthRouteConfig
-from .auth_verification import CentralAuthVerifier
+"""Opt-in borrower staging bootstrap, isolated from public and staff deployments."""
 from .borrower_portal import configure_portal
-from .oidc_id_token import OidcIdTokenVerifier
-from .oidc_login import OidcLoginService
-from .oidc_transaction_store import PostgresOidcTransactionStore
-from .sessions import PostgresSessionStore
+from .staging_auth_assembly import build_staging_auth_assembly
+from .staging_oidc import StagingNotReady
 
 
-def install_borrower_auth(app, *, pool, issuer: str, client_id: str, public_origin: str,
-                          authorization_endpoint: str, token_endpoint: str, signing_keys,
-                          exchanger, transaction_key: bytes, company: UUID, hub_origin: str,
-                          hub_public_key, token_for, applications=False, schema="public"):
-    """Explicit server bootstrap. Browser input must never populate this configuration."""
-    if not callable(token_for) or not isinstance(company, UUID) or not client_id.strip():
-        raise ValueError("Invalid borrower identity configuration")
-    sessions = PostgresSessionStore(pool, schema=schema)
-    login = OidcLoginService(
-        issuer=issuer, authorization_endpoint=authorization_endpoint,
-        token_endpoint=token_endpoint, client_id=client_id,
-        redirect_uri=public_origin.rstrip("/") + "/api/v1/auth/callback",
-        tenant_id=company, verifier=CentralAuthVerifier(issuer, client_id, signing_keys),
-        transactions=PostgresOidcTransactionStore(pool, encryption_key=transaction_key, schema=schema),
-        exchanger=exchanger, id_token_verifier=OidcIdTokenVerifier(issuer, client_id, signing_keys),
-        sessions=sessions,
+def install_borrower_auth(app, *, registration, discovered, signing_keys, pool,
+                          transaction_key: bytes, hub_origin: str, hub_public_key,
+                          token_for, applications=False, schema="public", exchange_transport=None):
+    """Use the registered tenant for both session linkage and borrower proof."""
+    if registration.proof_of_borrower_link_reviewed is not True or not callable(token_for):
+        raise StagingNotReady("Verified borrower link and credential source required")
+    assembly = build_staging_auth_assembly(
+        registration=registration, discovered=discovered, signing_keys=signing_keys,
+        pool=pool, encryption_key=transaction_key, schema=schema,
+        exchange_transport=exchange_transport,
     )
-    configure_portal(app, auth=AuthRouteConfig(login, sessions, public_origin.rstrip("/")),
-                     origin=hub_origin, company=company, public_key=hub_public_key,
-                     token_for=token_for, applications=applications)
+    configure_portal(app, auth=assembly.auth, origin=hub_origin, company=assembly.plan.tenant_id,
+                     public_key=hub_public_key, token_for=token_for, applications=applications)

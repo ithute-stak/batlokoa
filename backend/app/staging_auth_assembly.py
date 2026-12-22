@@ -52,6 +52,7 @@ def build_staging_auth_assembly(
     pool: asyncpg.Pool,
     encryption_key: bytes,
     exchange_transport: httpx.AsyncBaseTransport | None = None,
+    schema: str = "public",
 ) -> StagingAuthAssembly:
     """Compose the already-tested components; never attach them to a public app.
 
@@ -75,9 +76,9 @@ def build_staging_auth_assembly(
         issuer=plan.issuer, client_id=plan.client_id, keys=keys
     )
     transactions = PostgresOidcTransactionStore(
-        pool, encryption_key=encryption_key
+        pool, encryption_key=encryption_key, schema=schema
     )
-    sessions = PostgresSessionStore(pool)
+    sessions = PostgresSessionStore(pool, schema=schema)
     exchanger = BackchannelCodeExchanger(
         token_endpoint=plan.token_endpoint,
         client_id=plan.client_id,
@@ -101,3 +102,4 @@ def build_staging_auth_assembly(
         login=login, sessions=sessions, public_origin=registration.public_origin
     )
     return StagingAuthAssembly(auth=auth, plan=plan)
+
