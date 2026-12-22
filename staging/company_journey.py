@@ -1,6 +1,6 @@
 """Disposable PostgreSQL test. All HTTP traffic stays inside the process."""
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from secrets import token_urlsafe
 
@@ -123,6 +123,21 @@ def run():
                     phone_verified=True,screening_clear=True)
         call("verify-kyc",422,**dict(checks,phone_verified=False))
         call("verify-kyc",409,**dict(checks,revision="stale"))
+        with SessionLocal() as db:
+            db.add(BorrowerKYCProfile(company_id=company,borrower_id=borrower,
+                                      status="under_review",fraud_flag=True,dependants=2,
+                                      verification_notes="Preserve prior notes"))
+            db.commit()
+        flagged=call("kyc",target=person["id"])
+        assert not flagged["eligible"] and "verification_notes" not in flagged
+        call("verify-kyc",409,**dict(checks,revision=flagged["revision"]))
+        with SessionLocal() as db:
+            profile=db.query(BorrowerKYCProfile).filter_by(borrower_id=borrower).one()
+            assert profile.fraud_flag
+            profile.fraud_flag=False
+            db.commit()
+        call("verify-kyc",409,**checks)
+        checks["revision"]=call("kyc",target=person["id"])["revision"]
         assert call("verify-kyc",**checks)["status"]=="verified"
         call("verify-kyc",409,**checks)
         from database.models.audit_log import AuditLog
@@ -131,6 +146,29 @@ def run():
             assert audit.event_data["evidence_reference"]==checks["evidence"]
             profile=db.query(BorrowerKYCProfile).filter_by(borrower_id=borrower).one()
             assert profile.reviewed_by_user_id==audit.user_id and profile.reviewed_at
+            assert profile.dependants==2 and profile.verification_notes=="Preserve prior notes"
+            profile.expires_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(days=1)
+            db.commit()
+        assert call("kyc",target=person["id"])["status"]=="expired"
+        call("submit",409,**args)
+        other=uuid4()
+        with SessionLocal() as db:
+            db.add(LoanCompany(id=other,name="Other test lender",phone="50000019",
+                               status=CompanyStatus.APPROVED,is_active=True))
+            db.flush()
+            profile=db.query(BorrowerKYCProfile).filter_by(borrower_id=borrower).one()
+            profile.expires_at=None
+            profile.company_id=other
+            db.commit()
+        call("kyc",409,target=person["id"])
+        call("verify-kyc",409,**checks)
+        call("submit",409,**args)
+        with SessionLocal() as db:
+            profile=db.query(BorrowerKYCProfile).filter_by(borrower_id=borrower).one()
+            assert profile.company_id==other
+            profile.company_id=company
+            db.commit()
+        print("PASS: risk flags, expiry, profile preservation and cross-company isolation")
         print("PASS: manager KYC verification, audit, incomplete checks and replay rejection")
         assert call("submit",**args)["status"]=="submitted"
         assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
