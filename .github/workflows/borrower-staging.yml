@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ithute-stak/LoanHub
-          ref: 7cfaeddd57d11eac13299fb6adc10d03274608f4
+          ref: 0c6ddeef262c319224df4cc9bc22be296abfe488
           path: hub
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -53,5 +53,5 @@ jobs:
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/private.pem" 2>/dev/null
           openssl pkey -in "$RUNNER_TEMP/private.pem" -pubout -out "$RUNNER_TEMP/public.pem"
           export JWT_PRIVATE_KEY_PATH="$RUNNER_TEMP/private.pem" JWT_PUBLIC_KEY_PATH="$RUNNER_TEMP/public.pem"
-          python -m pytest -q hub/apps/backend/tests/test_borrower_portal.py
+          python -m pytest -q hub/apps/backend/tests/test_borrower_portal.py hub/apps/backend/tests/test_borrower_activation.py
           python -u staging/borrower_journey.py

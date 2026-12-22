@@ -39,7 +39,7 @@ Future<RecordMap> gateway(String endpoint, {RecordMap? data, String? csrf}) asyn
     final request = http.Request(data == null ? 'GET' : 'POST', Uri.base.resolve(endpoint))
       ..followRedirects = false;
     if (data != null) {
-      request.headers.addAll({'Content-Type': 'application/json', 'X-CSRF-Token': csrf!});
+      request.headers.addAll({'Content-Type': 'application/json', if (csrf != null) 'X-CSRF-Token': csrf});
       request.body = jsonEncode(data);
     }
     final result = await client.send(request).timeout(const Duration(seconds: 15));
@@ -137,6 +137,10 @@ class _BorrowerHomeState extends State<BorrowerHome> {
               const Text('Sign in with your linked account to track applications, check repayment dates and review agreements.', textAlign: TextAlign.center),
               const SizedBox(height: 20),
               FilledButton(onPressed: signIn, child: const Text('Sign in to Batlokoa')),
+              const SizedBox(height: 12),
+              OutlinedButton(onPressed: () => showDialog<void>(
+                context: context, builder: (_) => const ActivateAccount()),
+                child: const Text('Activate my account')),
               const SizedBox(height: 12),
               const Text('If you have not linked your account, contact your Batlokoa branch.', textAlign: TextAlign.center),
             ]
@@ -481,4 +485,67 @@ class _AgreementPageState extends State<AgreementPage> {
       ))),
     ));
   }
+}
+
+class ActivateAccount extends StatefulWidget {
+  const ActivateAccount({super.key});
+
+  @override
+  State<ActivateAccount> createState() => _ActivateAccountState();
+}
+
+class _ActivateAccountState extends State<ActivateAccount> {
+  final code = TextEditingController();
+  bool consent = false;
+  bool sending = false;
+  String? error;
+
+  @override
+  void dispose() {
+    code.dispose();
+    super.dispose();
+  }
+
+  Future<void> submit() async {
+    final value = code.text.trim().toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(value)) {
+      setState(() => error = 'Enter the 32 characters from your branch.');
+      return;
+    }
+    setState(() => sending = true);
+    try {
+      final response = await gateway('/api/v1/auth/activate',
+          data: {'code': value, 'consent': consent});
+      if (mounted) {
+        code.clear();
+        continueActivation(response['location'] as String);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          sending = false;
+          error = 'Activation unavailable. Contact your branch for help.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('Activate your account'),
+    content: Column(mainAxisSize: MainAxisSize.min, children: [
+      const Text('Use the code from your branch within 10 minutes. Sign in with the verified phone number on your Batlokoa record.'),
+      TextField(controller: code, obscureText: true, enableSuggestions: false,
+        autocorrect: false, maxLength: 32, enabled: !sending,
+        decoration: InputDecoration(labelText: 'One-time code', errorText: error, errorMaxLines: 3)),
+      CheckboxListTile(contentPadding: EdgeInsets.zero, value: consent,
+        onChanged: sending ? null : (value) => setState(() => consent = value == true),
+        title: const Text('I agree to link my sign-in identity to my Batlokoa loan account.')),
+    ]),
+    actions: [
+      TextButton(onPressed: sending ? null : () => Navigator.pop(context), child: const Text('Cancel')),
+      FilledButton(onPressed: consent && !sending ? submit : null, child: const Text('Continue to sign in')),
+    ],
+  );
 }

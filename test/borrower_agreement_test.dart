@@ -3,6 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('requires explicit consent and validates the branch code', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: portal.ActivateAccount())));
+    final button = find.widgetWithText(FilledButton, 'Continue to sign in');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('Enter the 32 characters from your branch.'), findsOneWidget);
+  });
+
   testWidgets('requires PDF, registered name, consent and final confirmation', (tester) async {
     tester.view.physicalSize = const Size(440, 1100);
     tester.view.devicePixelRatio = 1;

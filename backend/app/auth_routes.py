@@ -1,6 +1,7 @@
 """Opt-in BFF authentication endpoints. No provider is configured by default."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -43,6 +44,29 @@ def _config(request: Request) -> AuthRouteConfig | None:
 
 def _same_origin(request: Request, origin: str) -> bool:
     return request.headers.get("origin") == origin.rstrip("/")
+
+
+@router.post("/api/v1/auth/activate", include_in_schema=False)
+async def activate(request: Request):
+    config = _config(request)
+    if not config or not getattr(config.login, "provisioner", None):
+        return unavailable()
+    if (not _same_origin(request, config.public_origin)
+            or request.headers.get("sec-fetch-site") != "same-origin"
+            or request.headers.get("content-type", "").split(";")[0] != "application/json"):
+        return JSONResponse({"code":"FORBIDDEN"}, status_code=403)
+    try:
+        body = await request.json()
+        if (set(body) != {"code", "consent"} or body["consent"] is not True
+                or not re.fullmatch("[0-9a-f]{32}", body["code"])):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse({"code":"INVALID_ACTIVATION"}, status_code=422)
+    url, state = await config.login.begin(activation=body["code"])
+    response = JSONResponse({"location":url}, headers={"Cache-Control":"no-store"})
+    response.set_cookie(STATE_COOKIE, state, secure=True, httponly=True,
+                        samesite="lax", max_age=300, path="/")
+    return response
 
 
 @router.get("/api/v1/auth/login", include_in_schema=False)
@@ -129,3 +153,4 @@ async def logout(request: Request):
     response.delete_cookie("__Host-batlokoa_csrf", secure=True,
                            httponly=False, samesite="strict", path="/")
     return response
+
