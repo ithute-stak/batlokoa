@@ -1,0 +1,134 @@
+"""Disposable PostgreSQL test. All HTTP traffic stays inside the process."""
+import os
+from datetime import date, timedelta
+from uuid import uuid4
+from secrets import token_urlsafe
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.app import company_lending, staff_login_routes
+from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier
+from backend.app.staff_login_routes import StaffLoginConfig, StagingStaffSessionStore, CSRF_COOKIE
+
+DSN = "postgresql://pilot:local_ci_only@127.0.0.1:5432/borrower_pilot"
+if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("DATABASE_URL") != DSN
+        or os.getenv("ENVIRONMENT") != "test" or not __debug__):
+    raise RuntimeError("Disposable staging job required")
+
+from core.security import hash_password
+from database.models import Base
+from database.models.branch import CompanyBranch
+from database.models.borrower import Borrower
+from database.models.company import LoanCompany
+from database.models.company_staff import CompanyStaff
+from database.models.company_client import CompanyBorrowerAccount
+from database.models.enums import CompanyStatus, EmploymentStatus, UserRole
+from database.models.loan_product import LoanProduct
+from database.models.origination import OriginationPolicy, BorrowerKYCProfile
+from database.models.person import Person
+from database.models.professional_lending import DirectLoanApplication
+from database.models.user import User
+from database.session import engine, SessionLocal, get_db
+from routers import auth, company_clients, loan_products, loans, origination, professional_lending, credit_committee
+from utils.decode_encode_token import PUBLIC_KEY
+
+WEB = "https://batlokoa.example.test"
+HUB = "https://hub.example.test"
+company, branch, borrower = uuid4(), uuid4(), uuid4()
+password = token_urlsafe(20)
+
+
+def seed():
+    assert engine.url.host == "127.0.0.1" and engine.url.database == "borrower_pilot"
+    Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        staff = User(phone="50000010", password_hash=hash_password(password),
+                     role=UserRole.COMPANY_OWNER, is_verified=True)
+        client = User(phone="50000011", password_hash="disabled",role=UserRole.BORROWER,is_verified=True)
+        db.add_all([staff,client,LoanCompany(id=company,name="Test lender",phone="50000012",
+                    status=CompanyStatus.APPROVED,is_active=True)])
+        db.flush()
+        db.add_all([CompanyStaff(company_id=company,user_id=staff.id,role=UserRole.COMPANY_OWNER,is_primary=True),
+                    Person(user_id=client.id,first_name="Test",last_name="Client"),
+                    Borrower(id=borrower,user_id=client.id,employment_status=EmploymentStatus.EMPLOYED),
+                    CompanyBranch(id=branch,company_id=company,name="Test",district="Maseru"),
+                    OriginationPolicy(company_id=company,currency="LSL",require_kyc_verified=True),
+                    LoanProduct(company_id=company,name="Study",min_amount=100,max_amount=5000,
+                                min_term_months=1,max_term_months=6)])
+        db.flush()
+        db.add(CompanyBorrowerAccount(company_id=company,borrower_id=borrower,branch_id=branch,
+                                      status="active",account_reference="TEST-CLIENT"))
+        db.commit()
+
+
+def session():
+    with SessionLocal() as db:
+        yield db
+
+
+def run():
+    seed()
+    hub = FastAPI()
+    for module in (auth,company_clients,loan_products,loans,origination,professional_lending,credit_committee):
+        hub.include_router(module.router,prefix="/api/v1")
+    hub.dependency_overrides[get_db]=session
+    local=TestClient(hub,base_url=HUB)
+
+    def transport(req):
+        assert req.url.host=="hub.example.test"
+        response=local.request(req.method,str(req.url),content=req.content,headers=dict(req.headers))
+        print(req.method,req.url.path,response.status_code)
+        return httpx.Response(response.status_code,content=response.content,
+                              headers={"Content-Type":response.headers.get("content-type","")})
+
+    api=httpx.Client(transport=httpx.MockTransport(transport))
+    app=FastAPI()
+    app.include_router(staff_login_routes.router)
+    app.include_router(company_lending.router)
+    verifier=LoanHubStaffVerifier(origin=HUB,public_key=PUBLIC_KEY,batlokoa_company_id=company,
+                                  client=api,company_lending=True)
+    app.state.staff_login_config=StaffLoginConfig(WEB,HUB,verifier,StagingStaffSessionStore(),api)
+    app.state.lending_mode="origination"
+    with TestClient(app,base_url=WEB,headers={"origin":WEB,"sec-fetch-site":"same-origin"}) as client:
+        login=client.post("/api/v1/staff/login",json={"phone":"50000010","password":password})
+        assert login.status_code==200 and "access_token" not in login.json()
+        client.headers["x-csrf-token"]=client.cookies[CSRF_COOKIE]
+
+        def call(op,expected=200,**data):
+            res=client.post("/api/v1/staff/lending/"+op,json=data)
+            assert res.status_code==expected,(op,res.status_code)
+            return res.json()
+
+        assert call("access")["wide"]
+        person,=call("clients",search="Test")["rows"]
+        product,=call("products")["rows"]
+        assert "borrower_id" not in person
+        assert not call("loans")["rows"]
+        draft=call("create",target=person["id"],product=product["id"],confirm=person["account_reference"],
+                   amount="1050.50",note="Books",dates=[str(date.today()+timedelta(days=n)) for n in (30,60,90)])
+        assert draft["status"]=="draft"
+        args=dict(target=draft["id"],confirm=draft["application_reference"])
+        call("submit",409,**args)
+        print("PASS: verified staff sign-in, directory, product, branch draft and KYC rejection")
+        with SessionLocal() as db:
+            db.add(BorrowerKYCProfile(company_id=company,borrower_id=borrower,status="verified",
+                                      identity_verified=True,address_verified=True,phone_verified=True))
+            db.commit()
+        assert call("submit",**args)["status"]=="submitted"
+        assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
+        assert call("applications")["rows"][0]["id"]==draft["id"]
+        case=call("intake",**args)
+        assert call("cases")["rows"][0]["id"]==case["id"]
+        with SessionLocal() as db:
+            row=db.query(DirectLoanApplication).one()
+            assert row.branch_id==branch and row.loan_id is None and row.credit_committee_required
+            db.query(CompanyStaff).update({"is_active":False})
+            db.commit()
+        call("applications",401)
+        print("PASS: submission, staff review, committee intake and revoked membership")
+
+
+if __name__=="__main__":
+    run()
