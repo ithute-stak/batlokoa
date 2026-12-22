@@ -166,6 +166,9 @@ jobs:
       - name: Compile separate borrower web portal
         run: flutter build web --release --target lib/borrower_web.dart --output build/borrower
 
+      - name: Build staff lending entry point
+        run: flutter build web --release --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true --output build/company
+
       - name: Build web UI
         run: flutter build web --release
 
@@ -247,6 +250,10 @@ jobs:
         run: |
           python -m pip install playwright==1.51.0
           python -m playwright install --with-deps chromium
+      - name: Exercise company lending with synthetic records
+        run: |
+          python -m pip install -r backend/requirements-dev.txt
+          python -m scripts.check_lending_web
       - name: Verify same-origin browser geolocation and safe backend defaults
         run: |
           set -euo pipefail

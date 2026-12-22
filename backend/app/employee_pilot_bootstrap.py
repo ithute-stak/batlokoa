@@ -87,6 +87,7 @@ def configure_employee_pilot(app: FastAPI) -> bool:
         origin=loanhub_origin, public_key=key, batlokoa_company_id=company,
         allow_unverified_company_owner=allow_owner,
         use_staff_context=attendance_mode == "reviewed_production",
+        company_lending=bool(os.getenv("BATLOKOA_LENDING_MODE")),
     )
     persistent_store = configure_persistent_staff_sessions(os.environ)
     config = StaffLoginConfig(
@@ -97,6 +98,12 @@ def configure_employee_pilot(app: FastAPI) -> bool:
                else StagingStaffSessionStore(max_sessions=100)),
     )
     app.state.staff_login_config = config
+    lending = os.getenv("BATLOKOA_LENDING_MODE", "")
+    if lending:
+        from .company_lending import MODES
+        if lending not in MODES or allow_owner or persistent_store is None:
+            raise ValueError("Lending requires verified staff and persistent sessions")
+        app.state.lending_mode = lending
     # Staff account creation is a distinct privileged release: default off.
     # The existing unverified-owner read-only pilot is never sufficient to
     # create an account; owner_create_member independently re-verifies the
@@ -228,3 +235,4 @@ def configure_attendance_pilot(app: FastAPI, *, company: UUID, env,
         setattr(state, attr, enabled)
     state.staff_attendance_enabled = True
     return True
+

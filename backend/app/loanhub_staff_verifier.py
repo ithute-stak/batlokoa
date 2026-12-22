@@ -27,7 +27,7 @@ class LoanHubStaffVerifier:
     def __init__(self, *, origin: str, public_key: object,
                  batlokoa_company_id: UUID, client: httpx.Client | None = None,
                  allow_unverified_company_owner: bool = False,
-                 use_staff_context: bool = False):
+                 use_staff_context: bool = False, company_lending: bool = False):
         parts = urlsplit(origin)
         if (parts.scheme != "https" or not parts.hostname or parts.username or
                 parts.password or parts.path not in ("", "/") or parts.query or
@@ -43,6 +43,15 @@ class LoanHubStaffVerifier:
         self._allow_unverified_company_owner = allow_unverified_company_owner
         if not isinstance(use_staff_context, bool) or (use_staff_context and allow_unverified_company_owner):
             raise ValueError("Staff context cannot be combined with legacy owner exception")
+        if company_lending and allow_unverified_company_owner:
+            raise ValueError("Lending requires verified staff")
+        self._management = {"COMPANY_OWNER", "COMPANY_ADMIN"}
+        self._roles = self._management | {"BRANCH_MANAGER", "LOAN_OFFICER", "CREDIT_ANALYST"}
+        if company_lending is True:
+            self._management.add("COMPANY_OWNER_COPY")
+            self._roles.add("COMPANY_OWNER_COPY")
+            if not use_staff_context:
+                self._roles.update({"FINANCE_OFFICER", "TREASURY_OFFICER", "COLLECTIONS_OFFICER"})
         self._use_staff_context = use_staff_context
         self._client = client
 
@@ -94,16 +103,15 @@ class LoanHubStaffVerifier:
                         or "branch_id" not in me):
                     raise StaffVerificationUnavailable()
                 role = str(me.get("role", "")).upper()
-                if role not in {"COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
-                                "LOAN_OFFICER", "CREDIT_ANALYST"}:
+                if role not in self._roles:
                     raise StaffVerificationUnavailable()
                 branch = UUID(str(me["branch_id"])) if me["branch_id"] is not None else None
-                if branch is None and role not in {"COMPANY_OWNER", "COMPANY_ADMIN"}:
+                if branch is None and role not in self._management:
                     raise StaffVerificationUnavailable()
                 return VerifiedStaffIdentity(
                     user_id=user_id, company_id=self._company_id, role=role, active=True,
                     branch_ids=frozenset({branch}) if branch else frozenset(),
-                    company_wide_scope=role in {"COMPANY_OWNER", "COMPANY_ADMIN"},
+                    company_wide_scope=role in self._management,
                 )
             if (not isinstance(me, dict) or UUID(str(me.get("id"))) != user_id
                     or me.get("is_active") is not True
@@ -120,10 +128,7 @@ class LoanHubStaffVerifier:
                 raise StaffVerificationUnavailable()
             m = relevant[0]
             role = str(m.get("role", "")).upper()
-            if role not in {
-                "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
-                "LOAN_OFFICER", "CREDIT_ANALYST",
-            }:
+            if role not in self._roles:
                 raise StaffVerificationUnavailable()
             # LoanHub's own login permits an active, unverified user.
             # Exception is strictly limited to company owners in an explicitly
@@ -139,7 +144,7 @@ class LoanHubStaffVerifier:
                     raise StaffVerificationUnavailable()
             branch_raw = m.get("branch_id")
             branch = UUID(str(branch_raw)) if branch_raw is not None else None
-            if branch is None and role not in {"COMPANY_OWNER", "COMPANY_ADMIN"}:
+            if branch is None and role not in self._management:
                 raise StaffVerificationUnavailable()
             return VerifiedStaffIdentity(
                 user_id=user_id,
@@ -147,10 +152,11 @@ class LoanHubStaffVerifier:
                 role=role,
                 active=True,
                 branch_ids=frozenset({branch}) if branch else frozenset(),
-                company_wide_scope=role in {"COMPANY_OWNER", "COMPANY_ADMIN"},
+                company_wide_scope=role in self._management,
             )
         except httpx.TransportError as exc:
             raise StaffVerificationTemporary("LoanHub verification temporarily unavailable") from exc
         except (jwt.PyJWTError, httpx.HTTPError, ValueError, TypeError, KeyError,
                 OverflowError, UnicodeError) as exc:
             raise StaffVerificationUnavailable("LoanHub staff identity cannot be verified") from exc
+

@@ -1,3 +1,4 @@
+import 'open_lending.dart';
 import 'package:flutter/material.dart';
 import 'batlokoa_design.dart';
 import 'batlokoa_logo.dart';
@@ -400,6 +401,9 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     ]),
     const SizedBox(height: 12),
     actionGrid([
+      if (lendingAvailable) BfsActionPanel(icon: Icons.account_balance_rounded,
+        title: 'Loan management', description: 'Applications, portfolio and collections',
+        primary: true, onPressed: openLending),
       if (canOpenAttendanceCenter)
         KeyedSubtree(key: const Key('owner-open-attendance-center'),
           child: BfsActionPanel(icon: Icons.dashboard_outlined,
@@ -448,6 +452,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
           onPressed: openReview)),
     ]),
     const SizedBox(height: 25),
+    if (!lendingAvailable)
     const BfsPanel(child: Row(children: [
       Icon(Icons.info_outline, size: 20, color: BatlokoaDesign.accent),
       SizedBox(width: 12),
@@ -475,6 +480,10 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
       description: 'Prepare a client registration for identity checks',
       onPressed: openReview),
     const SizedBox(height: 14),
+    if (lendingAvailable)
+      BfsActionPanel(icon: Icons.account_balance_rounded, title: 'Loan management',
+        description: 'Applications, portfolio and collections', onPressed: openLending)
+    else
     const BfsActionPanel(icon: Icons.description_outlined,
       title: 'Loan applications',
       description: 'Application submission is not yet enabled',
@@ -616,3 +625,4 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     );
   }
 }
+
