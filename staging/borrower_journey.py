@@ -133,7 +133,7 @@ def seed():
         return owner.id, authenticate_user(owner,session_jti=staff_jti), db.query(CompanyBorrowerAccount).one().id
 
 
-def submit_for_review(ref, desk):
+def submit_for_review(ref, desk, due):
     from backend.app.company_lending import Command
     with SessionLocal() as db:
         draft = db.query(DirectLoanApplication).one()
@@ -404,7 +404,7 @@ async def run():
             assert (await browser.post(submit, json=dict(payload, months=4), headers=headers)).status_code == 409
             duplicate = await browser.post(submit, json=dict(payload, request_id=str(uuid4())), headers=headers)
             assert duplicate.status_code == 409
-            submit_for_review(first.json()["application"]["reference"],desk)
+            submit_for_review(first.json()["application"]["reference"],desk,due)
             seed_ledger(due)
             snapshot = (await browser.get(API)).json()
             tracked, = snapshot["applications"]
