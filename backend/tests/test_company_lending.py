@@ -194,3 +194,30 @@ def test_finance_branch_limits(desk):
         assert desk.client.post(BASE+op,json={}).status_code==403
     desk.loan["branch_id"]=str(uuid4())
     assert desk.client.post(BASE+"integrity",json={"target":desk.loan["id"]}).status_code==403
+
+
+def test_kyc_scope_attestation_and_access(desk):
+    target = desk.person["id"]
+    path = f"company-clients/{target}/kyc-review"
+    review = dict(**desk.scope, id=target, status="not_started", eligible=True,
+                  revision="first", verification_notes="private")
+    desk.handlers["GET",path] = review
+    desk.handlers["PATCH",path] = dict(review,status="verified",eligible=False)
+    read = desk.client.post(BASE+"kyc",json={"target":target})
+    assert read.json()["eligible"] and "private" not in read.text
+    data = dict(target=target,confirm="ACC-1",revision="first",evidence="CASE-1",
+                identity_verified=True,address_verified=True,phone_verified=True,screening_clear=True)
+    for override, code in [({"confirm":"other"},409),({"screening_clear":False},422),
+                           ({"evidence":" "},422),({"phone_verified":"yes"},422)]:
+        assert desk.client.post(BASE+"verify-kyc",json=dict(data,**override)).status_code == code
+    desk.app.state.lending_mode = "read"
+    assert desk.client.post(BASE+"verify-kyc",json=data).status_code == 403
+    desk.app.state.lending_mode = "origination"
+    desk.role = "LOAN_OFFICER"
+    assert desk.client.post(BASE+"verify-kyc",json=data).status_code == 403
+    review["branch_id"] = str(uuid4())
+    assert desk.client.post(BASE+"kyc",json={"target":target}).status_code == 403
+    assert not any(method=="PATCH" for method,_,_ in desk.seen)
+    desk.role = "COMPANY_OWNER"
+    assert desk.client.post(BASE+"verify-kyc",json=data).json()["status"] == "verified"
+    assert desk.seen[-1][2]["account_reference"] == "ACC-1"

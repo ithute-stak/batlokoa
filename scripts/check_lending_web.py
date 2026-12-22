@@ -6,6 +6,10 @@ from backend.tests.test_company_lending import setup_desk, WEB, BASE, CSRF_COOKI
 
 def run():
     c=setup_desk()
+    path="company-clients/"+c.person["id"]+"/kyc-review"
+    review=dict(**c.scope,id=c.person["id"],revision="test",eligible=True,status="not_started")
+    c.handlers["GET",path]=review
+    c.handlers["PATCH",path]=dict(review,status="verified",eligible=False)
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"),headless=True)
         for width in (375,1366):
@@ -33,6 +37,18 @@ def run():
             click("Close")
             click("Clients")
             page.get_by_text("Synthetic Client").wait_for()
+            click("Open")
+            click("KYC review")
+            click("Record verification")
+            page.locator('[name=evidence]').fill("CASE-1234")
+            for name in ("identity_verified","address_verified","phone_verified","screening_clear"):
+                page.locator(f'[name={name}]').check()
+            click("Review")
+            click("Confirm · Verify KYC")
+            page.get_by_text("LoanHub response").wait_for()
+            assert any(method=="PATCH" and url==path and data["evidence"]=="CASE-1234"
+                       for method,url,data in c.seen)
+            click("Close")
             click("Open")
             click("New application")
             page.locator('[name=product]').select_option(index=1)
