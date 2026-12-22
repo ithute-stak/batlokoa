@@ -154,6 +154,19 @@ async def verify_signing(local, browser, headers, due):
         db.commit()
         loan_id=approved.id
         staff_token=authenticate_user(staff,session_jti=jti)
+    with SessionLocal() as db:
+        other=User(phone="50000021",password_hash="disabled",role=UserRole.BORROWER,
+                   is_verified=True,is_active=True)
+        db.add(other)
+        db.flush()
+        other_jti=str(uuid4())
+        different=Borrower(user_id=other.id,employment_status=EmploymentStatus.EMPLOYED)
+        db.add_all([different, RefreshToken(user_id=other.id,jti=other_jti,expires_at=datetime.now()+timedelta(hours=1))])
+        db.flush()
+        db.add(CompanyBorrowerAccount(company_id=COMPANY,borrower_id=different.id,branch_id=BRANCH,
+                                      status="active",account_reference="TEST-OTHER"))
+        db.commit()
+        other_headers={"authorization":"Bearer "+authenticate_user(other,session_jti=other_jti)}
     cfg=SimpleNamespace(loanhub_origin=HUB,verifier=SimpleNamespace(_company_id=COMPANY))
     employee=VerifiedStaffIdentity(uid,COMPANY,"COMPANY_OWNER",True,frozenset([BRANCH]),True)
     desk=Desk(local,cfg,employee,SimpleNamespace(access_token=staff_token),"origination")
@@ -162,6 +175,10 @@ async def verify_signing(local, browser, headers, due):
     assert contract.status_code==201,contract.status_code
     item,=(await browser.get(API)).json()["agreements"]
     assert item["can_sign"] and item["id"]==contract.json()["id"]
+    other_view=local.get("/api/v1/borrower-portal",headers=other_headers).json()
+    assert not other_view["agreements"] and not other_view["applications"] and not other_view["loans"]
+    other_path="/api/v1/borrower-portal/agreements/"+item["id"]
+    assert local.post(other_path+"/review",headers=other_headers).status_code==404
     review=API+"/agreements/review"
     sign=API+"/agreements/sign"
     assert (await browser.post(review,json={"id":item["id"]})).status_code==403
@@ -170,6 +187,9 @@ async def verify_signing(local, browser, headers, due):
     assert base64.b64decode(proof["pdf"]).startswith(b"%PDF-")
     fields=dict(id=item["id"],version=item["version"],review_id=proof["review_id"],
                 consent=True,signature_name="Demo Customer")
+    assert local.post(other_path+"/sign",headers=other_headers,
+                      json={k:v for k,v in fields.items() if k!="id"}).status_code==404
+    print("PASS: different verified borrower denied portfolio crossover, PDF and signature")
     for change,status in [({"consent":False},422),({"signature_name":"Different Customer"},422),
                           ({"version":1000},409),({"review_id":str(uuid4())},409)]:
         assert (await browser.post(sign,headers=headers,json=fields|change)).status_code==status
@@ -261,6 +281,7 @@ async def run():
             initial = await browser.get(API)
             assert initial.status_code == 200, initial.status_code
             data = initial.json()
+            assert 0 < data["expires_in"] <= 900
             assert data["loans"] == [] and data["product"]["id"] == str(PRODUCT)
             headers = {"x-csrf-token":data["csrf"]}
             due = date.today() + timedelta(days=30)

@@ -1,7 +1,7 @@
 """Batlokoa web loans. The session store and borrower grant broker own identity."""
 from dataclasses import dataclass
 import base64
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -217,6 +217,9 @@ async def portal(request: Request):
                     row["can_sign"] = False
             if config.applications is not True:
                 public["product"] = None
+            expiry = getattr(session, "expires_at", None)
+            public["expires_in"] = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
+                                    if expiry is not None else 60)
             public["csrf"] = csrf
         return reply(200, public)
     except Exception:

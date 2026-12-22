@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:js_interop';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -8,8 +8,8 @@ import 'package:http/http.dart' as http;
 import 'batlokoa_design.dart';
 import 'batlokoa_logo.dart';
 
-@JS('location.assign')
-external void navigateToLogin(JSString url);
+import 'borrower_browser_stub.dart'
+    if (dart.library.js_interop) 'borrower_browser_web.dart';
 
 void main() => runApp(MaterialApp(
   title: 'Batlokoa • My loans',
@@ -61,6 +61,22 @@ class _BorrowerHomeState extends State<BorrowerHome> {
   String? message;
   bool busy = true;
   bool login = false;
+  Timer? expiry;
+
+  @override
+  void dispose() {
+    expiry?.cancel();
+    super.dispose();
+  }
+
+  void clearSessionView() {
+    if (!mounted) return;
+    setState(() {
+      account = null;
+      login = true;
+    });
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
 
   @override
   void initState() {
@@ -69,6 +85,7 @@ class _BorrowerHomeState extends State<BorrowerHome> {
   }
 
   Future<void> refresh({bool logout = false}) async {
+    expiry?.cancel();
     final csrf = account?['csrf'];
     setState(() {
       busy = true;
@@ -82,6 +99,9 @@ class _BorrowerHomeState extends State<BorrowerHome> {
         login = true;
       } else {
         account = await gateway(path);
+        if (mounted) {
+          expiry = Timer(Duration(seconds: account!['expires_in']), clearSessionView);
+        }
       }
     } catch (e) {
       login = e == 401;
@@ -111,9 +131,15 @@ class _BorrowerHomeState extends State<BorrowerHome> {
           children: [
             const Center(child: BatlokoaLogo(size: 80)),
             const SizedBox(height: 16),
-            if (login)
-              FilledButton(onPressed: () => navigateToLogin('/api/v1/auth/login'.toJS),
-                  child: const Text('Sign in to Batlokoa'))
+            if (login) ...[
+              Text('Your loan account', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 12),
+              const Text('Sign in with your linked account to track applications, check repayment dates and review agreements.', textAlign: TextAlign.center),
+              const SizedBox(height: 20),
+              FilledButton(onPressed: signIn, child: const Text('Sign in to Batlokoa')),
+              const SizedBox(height: 12),
+              const Text('If you have not linked your account, contact your Batlokoa branch.', textAlign: TextAlign.center),
+            ]
             else if (current == null) ...[
               Text(message ?? 'Please try again.'),
               TextButton(onPressed: refresh, child: const Text('Try again')),
@@ -143,11 +169,22 @@ class _BorrowerHomeState extends State<BorrowerHome> {
                 )),
               const SizedBox(height: 20),
               Text('My applications', style: Theme.of(context).textTheme.titleLarge),
-              if (current['applications'].isEmpty) const Text('No online applications yet.'),
-              for (final row in current['applications'])
+              if (current['applications'].isEmpty) const Text('No applications yet.'),
+              for (final row in current['applications']) ApplicationProgress(row),
+              const SizedBox(height: 20),
+              Text('Loan agreements', style: Theme.of(context).textTheme.titleLarge),
+              if (current['agreements'].isEmpty) const Text('No agreements available yet.'),
+              for (final row in current['agreements'])
                 Card(child: ListTile(
-                  title: Text('${money(row["amount_minor"])} • ${row["months"]} months'),
-                  subtitle: Text('${row["status"] == "draft" ? "Received for staff review" : row["status"]}\n${row["reference"]}'),
+                  leading: const Icon(Icons.description_outlined),
+                  title: Text(row['number']),
+                  subtitle: Text(row['can_sign'] == true ? 'Ready to review and sign' : statusLabel(row['status'])),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    await Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => AgreementPage(row, current['csrf'])));
+                    if (mounted) await refresh();
+                  },
                 )),
             ],
           ],
@@ -271,6 +308,175 @@ class _ApplicationFormState extends State<ApplicationForm> {
           const SizedBox(height: 16),
           FilledButton(onPressed: busy ? null : row == null ? review : send,
             child: Text(busy ? 'Sending…' : row == null ? 'Review application' : 'Send to Batlokoa')),
+        ]),
+      ))),
+    ));
+  }
+}
+
+String statusLabel(String value) => const {
+  'draft': 'Received for staff review',
+  'under_review': 'Under review',
+  'borrower_signed': 'Waiting for company signature',
+  'company_signed': 'Company signed',
+  'awaiting_signatures': 'Awaiting signatures',
+  'signed': 'Signed by both parties',
+}[value] ?? value.replaceAll('_', ' ');
+
+String day(String timestamp) => timestamp.split('T').first;
+
+class ApplicationProgress extends StatelessWidget {
+  const ApplicationProgress(this.row, {super.key});
+  final RecordMap row;
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = {
+      'created_at': 'Received', 'submitted_at': 'Submitted',
+      'reviewed_at': 'Reviewed', 'approved_at': 'Approved', 'rejected_at': 'Declined',
+    };
+    return Card(child: ExpansionTile(
+      title: Text('${money(row["amount_minor"])} • ${row["months"]} months'),
+      subtitle: Text('${statusLabel(row["status"])}\n${row["reference"]}'),
+      children: [
+        for (final entry in labels.entries)
+          if (row[entry.key] != null)
+            ListTile(leading: const Icon(Icons.history), title: Text(entry.value),
+              subtitle: Text(day(row[entry.key]))),
+        if (row['approved_minor'] != null)
+          ListTile(title: const Text('Approved amount'), subtitle: Text(money(row['approved_minor']))),
+      ],
+    ));
+  }
+}
+
+class AgreementPage extends StatefulWidget {
+  const AgreementPage(this.item, this.csrf, {super.key, this.request = gateway, this.save = saveCopy});
+  final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
+  final void Function(String, int) save;
+  final RecordMap item;
+  final String csrf;
+  @override
+  State<AgreementPage> createState() => _AgreementPageState();
+}
+
+class _AgreementPageState extends State<AgreementPage> {
+  final name = TextEditingController();
+  RecordMap? review;
+  String? error;
+  bool busy = false;
+  bool downloaded = false;
+  bool consent = false;
+  bool finished = false;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> fetchDocument() async {
+    setState(() {
+      busy = true;
+      error = null;
+      consent = downloaded = false;
+      review = null;
+      name.clear();
+    });
+    try {
+      final data = await widget.request('$path/agreements/review',
+        data: {'id': widget.item['id']}, csrf: widget.csrf);
+      if (mounted) setState(() => review = data);
+    } catch (e) {
+      if (mounted) setState(() => error = e == 401 || e == 403
+        ? 'Return to My loans and sign in again.'
+        : 'The agreement is unavailable. Refresh your account or contact your branch.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void download() {
+    final data = review!;
+    widget.save(data['pdf'], data['agreement']['version']);
+    setState(() => downloaded = true);
+  }
+
+  Future<void> sign() async {
+    final data = review!;
+    final item = data['agreement'];
+    final signer = name.text.trim();
+    if (!consent || !downloaded || signer.length < 2 || busy) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
+      title: const Text('Confirm electronic signature'),
+      content: Text('Sign ${item["number"]}, version ${item["version"]}, as $signer? Your signature will be recorded on this agreement.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign agreement')),
+      ],
+    ));
+    if (confirmed != true || !mounted) return;
+    setState(() { busy = true; error = null; });
+    try {
+      await widget.request('$path/agreements/sign', csrf: widget.csrf, data: {
+        'id': item['id'], 'review_id': data['review_id'], 'version': item['version'],
+        'consent': true, 'signature_name': signer,
+      });
+      if (!mounted) return;
+      finished = true;
+      await fetchDocument();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        error = e == 422 ? 'Use your full name as registered with Batlokoa.'
+          : e == 409 ? 'This review expired or the agreement changed. Download the latest copy.'
+          : e == 401 || e == 403 ? 'Return to My loans and sign in again.'
+          : 'Signature unconfirmed. Check the latest copy before trying again.';
+        if (e != 422) review = null;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = review?['agreement'] ?? widget.item;
+    return PopScope(canPop: !busy, child: Scaffold(
+      appBar: AppBar(title: const Text('Loan agreement')),
+      body: SafeArea(child: Center(child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 580),
+        child: ListView(padding: const EdgeInsets.all(20), children: [
+          Text(item['number'], style: Theme.of(context).textTheme.titleLarge),
+          Text('Loan ${item["reference"]} • Version ${item["version"]}'),
+          const SizedBox(height: 12),
+          Text(statusLabel(item['status'])),
+          if (item['borrower_signed_at'] != null) Text('Your signature • ${day(item["borrower_signed_at"])}'),
+          if (item['company_signed_at'] != null) Text('Company signature • ${day(item["company_signed_at"])}'),
+          if (finished) const Text('Your electronic signature was recorded.'),
+          const SizedBox(height: 20),
+          if (busy) const LinearProgressIndicator()
+          else if (review == null)
+            FilledButton(onPressed: fetchDocument, child: const Text('Get latest agreement'))
+          else ...[
+            FilledButton.icon(onPressed: download, icon: const Icon(Icons.download),
+              label: const Text('Download agreement PDF')),
+            if (item['can_sign'] == true && !finished) ...[
+              const SizedBox(height: 16),
+              const Text('Read the full PDF before signing. Check the amount, fees and repayment dates. If anything is incorrect, contact your branch. This review expires in 10 minutes.'),
+              if (downloaded) ...[
+                const SizedBox(height: 18),
+                TextField(controller: name, maxLength: 200, onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(labelText: 'Registered full name')),
+                CheckboxListTile(contentPadding: EdgeInsets.zero, value: consent,
+                  onChanged: (v) => setState(() => consent = v == true),
+                  title: Text('I have read and accept agreement ${item["number"]}, version ${item["version"]}. I agree to sign electronically.')),
+                FilledButton(onPressed: consent && name.text.trim().length >= 2 ? sign : null,
+                  child: const Text('Review signature')),
+              ],
+            ],
+          ],
+          if (error != null) Semantics(liveRegion: true, child: Text(error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error))),
         ]),
       ))),
     ));
