@@ -1,0 +1,57 @@
+name: Borrower staging journey
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/borrower-staging.yml'
+      - 'backend/app/**'
+      - 'staging/borrower_journey.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  borrower-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: borrower_pilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pilot -d borrower_pilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ithute-stak/LoanHub
+          ref: 1264103bda56b8e64f9cdc5dabb9bb480511b967
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r hub/apps/backend/requirements.txt asyncpg pytest
+      - name: Verify authentication, account isolation, application and ledger
+        env:
+          PYTHONPATH: .:hub/apps/backend
+          ENVIRONMENT: test
+          DATABASE_URL: postgresql://pilot:local_ci_only@127.0.0.1:5432/borrower_pilot
+          SECRET_KEY: ephemeral-portal-ci-only-key-never-for-deployment
+          FERNET_SECRET_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          CHAT_ENCRYPTION_KEY: ci-only-chat-encryption-key
+          FILE_ENCRYPTION_KEY: ci-only-file-encryption-key
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/private.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/private.pem" -pubout -out "$RUNNER_TEMP/public.pem"
+          export JWT_PRIVATE_KEY_PATH="$RUNNER_TEMP/private.pem" JWT_PUBLIC_KEY_PATH="$RUNNER_TEMP/public.pem"
+          python -m pytest -q hub/apps/backend/tests/test_borrower_portal.py
+          python -u staging/borrower_journey.py
