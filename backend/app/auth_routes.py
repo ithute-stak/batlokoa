@@ -1,12 +1,13 @@
 """Opt-in BFF authentication endpoints. No provider is configured by default."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .oidc_login import LoginDenied, LoginUnavailable, OidcLoginService
 from .sessions import PostgresSessionStore, SessionDenied
@@ -45,6 +46,32 @@ def _same_origin(request: Request, origin: str) -> bool:
     return request.headers.get("origin") == origin.rstrip("/")
 
 
+@router.post("/api/v1/auth/activate", include_in_schema=False)
+async def activate(request: Request):
+    config = _config(request)
+    if not config or not getattr(config.login, "provisioner", None):
+        return unavailable()
+    if (not _same_origin(request, config.public_origin)
+            or request.headers.get("sec-fetch-site") != "same-origin"
+            or request.headers.get("content-type", "").split(";")[0] != "application/json"):
+        return JSONResponse({"code":"FORBIDDEN"}, status_code=403)
+    try:
+        body = await request.json()
+        if (set(body) != {"code", "consent"} or body["consent"] is not True
+                or not re.fullmatch("[0-9a-f]{32}", body["code"])):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse({"code":"INVALID_ACTIVATION"}, status_code=422)
+    try:
+        url, state = await config.login.begin(activation=body["code"])
+    except Exception:
+        return unavailable()
+    response = JSONResponse({"location":url}, headers={"Cache-Control":"no-store"})
+    response.set_cookie(STATE_COOKIE, state, secure=True, httponly=True,
+                        samesite="lax", max_age=300, path="/")
+    return response
+
+
 @router.get("/api/v1/auth/login", include_in_schema=False)
 async def start_login(request: Request):
     config = _config(request)
@@ -75,6 +102,15 @@ async def finish_login(request: Request, code: str = "", state: str = ""):
     except (LoginDenied, LoginUnavailable, SessionDenied):
         response = JSONResponse({"code": "LOGIN_FAILED"}, status_code=401,
                                 headers={"Cache-Control": "no-store"})
+        if "text/html" in request.headers.get("accept", ""):
+            response = HTMLResponse(
+                '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
+                '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
+                '<p>Use your verified phone number. For first-time access, enter the latest code '
+                'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
+                '<a href="/">Return to Batlokoa</a></main></html>',
+                status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
+                                          "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
     else:
         response = RedirectResponse(config.public_origin.rstrip("/") + "/",
                                     status_code=303,
@@ -129,3 +165,4 @@ async def logout(request: Request):
     response.delete_cookie("__Host-batlokoa_csrf", secure=True,
                            httponly=False, samesite="strict", path="/")
     return response
+

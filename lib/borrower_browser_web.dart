@@ -20,3 +20,11 @@ void saveCopy(String pdf, int version) {
   link.download = 'Batlokoa-agreement-v$version.pdf'.toJS;
   link.click();
 }
+
+void continueActivation(String url) {
+  final uri = Uri.parse(url);
+  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.host.isEmpty) {
+    throw const FormatException('Invalid sign-in address');
+  }
+  _navigate(uri.toString().toJS);
+}

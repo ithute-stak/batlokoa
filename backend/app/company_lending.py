@@ -313,6 +313,15 @@ class Desk:
             loan=self.call("loans/by-reference/"+q.search)
             require(loan["loan_reference"].upper()==q.search.upper(),403)
             return self.facility(loan)
+        if op in ("issue-access", "revoke-access"):
+            require(can_write and self.role in MANAGERS and q.acknowledged and q.target and q.confirm, 403)
+            action = "issue" if op == "issue-access" else "revoke"
+            result = self.call(f"borrower-portal/company/accounts/{q.target}/activation/{action}",
+                               "POST", {"account_reference":q.confirm})
+            if action == "issue":
+                require(re.fullmatch("[0-9a-f]{32}", result["activation_code"]), 502)
+                return pick(result, "activation_code expires_in")
+            return pick(result, "status")
         if op in ("kyc", "verify-kyc"):
             write = op == "verify-kyc"
             if write:

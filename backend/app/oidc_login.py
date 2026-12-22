@@ -40,6 +40,7 @@ class PendingLogin:
     state: str
     nonce: str
     code_verifier: str
+    activation: str = ""
 
 
 class LoginTransactionStore(Protocol):
@@ -88,6 +89,7 @@ class OidcLoginService:
     exchanger: AuthCodeExchanger
     id_token_verifier: IdTokenVerifier
     sessions: SessionIssuer
+    provisioner: object | None = None
 
     def __post_init__(self) -> None:
         issuer = self.issuer.rstrip("/")
@@ -103,7 +105,7 @@ class OidcLoginService:
         if not self.redirect_uri.endswith("/api/v1/auth/callback"):
             raise ValueError("Callback URI must be the pre-registered BFF endpoint")
 
-    async def begin(self) -> tuple[str, str]:
+    async def begin(self, *, activation: str = "") -> tuple[str, str]:
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
@@ -111,7 +113,7 @@ class OidcLoginService:
             hashlib.sha256(verifier.encode("ascii")).digest()
         ).rstrip(b"=").decode("ascii")
         await self.transactions.save(
-            PendingLogin(state=state, nonce=nonce, code_verifier=verifier),
+            PendingLogin(state=state, nonce=nonce, code_verifier=verifier, activation=activation),
             expires_seconds=300,
         )
         url = self.authorization_endpoint + "?" + urlencode({
@@ -147,6 +149,10 @@ class OidcLoginService:
                 tokens.id_token, expected_nonce=pending.nonce,
                 expected_subject=claims.sub,
             )
+            if self.provisioner is not None:
+                ttl = await self.provisioner.provision(claims, self.tenant_id, tokens.id_token, pending.activation)
+                return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id, ttl_seconds=ttl)
         except Exception as exc:
             raise LoginUnavailable("Authentication exchange failed") from exc
         return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
+

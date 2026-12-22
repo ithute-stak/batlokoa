@@ -188,7 +188,9 @@ async def portal(request: Request):
                 return reply(422, {"code": "INVALID_APPLICATION"})
             body = proposal.model_dump(mode="json")
             body.update(company_id=str(config.company), borrower_id=str(borrower))
-        token = await run_in_threadpool(config.tokens, str(config.company), str(borrower))
+        source = getattr(auth.login, "provisioner", None)
+        token = (await source.resolve(session) if source else
+                 await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
         if not token:
             return reply(403, {"code": "FORBIDDEN"})
         url = config.origin + "/api/v1/borrower-portal" + suffix

@@ -208,6 +208,7 @@ function form(title,row,op,fields,extra={}){
  }
  const result=await call(op,payload);
  const items=[details(result)];
+ if(op==='issue-access')items.push(el('p','Give this code privately to the verified customer in person. It expires in 10 minutes. Close this window after handover.'));
  if(op==='contract')items.push(controls(button('Download agreement PDF',()=>call('contract-pdf',{target:result.id},true),'primary')));
  if(op==='register')items.push(controls(button('Client documents',()=>documents(result),'primary')));
  if(op==='score')items.push(el('p','This advisory assessment does not approve or disburse a loan.'));
@@ -246,6 +247,12 @@ async function openRow(r,fromClient=false){
  }else if(review.status!=='verified')items.push(el('p','Refer this review to an authorised manager or compliance officer.'));
  show('KYC · '+r.full_name,...items)
  });
+ if(view==='clients'&&a.verify_kyc){
+ add('Issue activation code',()=>form('Activate customer access',r,'issue-access',[
+ ['acknowledged','I verified this customer in person and checked their registered phone and current KYC','checkbox']]));
+ add('Revoke portal access',()=>form('Revoke portal access',r,'revoke-access',[
+ ['acknowledged','Disable customer access and outstanding codes. Recovery requires review.','checkbox']]));
+ }
  if(view==='clients')add('Client loans',async()=>{
  const data=await call('client-loans',{target});
  show('Loans · '+r.full_name,data.rows.length?table(data.rows,views.loans[1],loan=>button('Open',()=>openRow(loan,true))):el('p','No loans on this account.'))

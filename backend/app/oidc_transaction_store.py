@@ -40,6 +40,7 @@ class PostgresOidcTransactionStore:
         payload = json.dumps({
             "nonce": transaction.nonce,
             "verifier": transaction.code_verifier,
+            "activation": transaction.activation,
         }, separators=(",", ":")).encode("utf-8")
         cipher = self._fernet.encrypt(payload)
         expires = datetime.now(timezone.utc) + timedelta(seconds=expires_seconds)
@@ -70,6 +71,8 @@ class PostgresOidcTransactionStore:
             if not (isinstance(nonce, str) and isinstance(verifier, str) and
                     32 <= len(nonce) <= 256 and 32 <= len(verifier) <= 256):
                 return None
-            return PendingLogin(state=state, nonce=nonce, code_verifier=verifier)
+            return PendingLogin(state=state, nonce=nonce, code_verifier=verifier,
+                                activation=payload.get("activation", ""))
         except (InvalidToken, ValueError, KeyError, TypeError):
             return None
+
