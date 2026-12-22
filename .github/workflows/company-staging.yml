@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ithute-stak/LoanHub
-          ref: af6f3cc810c2a8cf30743abd09339a2841d722c1
+          ref: 73e4a208f8a0724e474dafe6ee2c320904169dc4
           path: hub
           persist-credentials: false
       - uses: actions/setup-python@v5

@@ -10,6 +10,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -41,7 +42,43 @@ LIST = {"loans":"loans/", "clients":"company-clients", "products":"loan-products
         "contracts":"origination/contracts"}
 
 
+DOCUMENTS = {"national_id", "passport", "payslip", "bank_statement", "proof_of_residence",
+             "employment_letter", "cdas_affordability", "loan_agreement", "other"}
+TYPES = {"application/pdf": ("pdf", b"%PDF-"), "image/jpeg": ("jpg", bytes.fromhex("ffd8ff")),
+         "image/png": ("png", bytes.fromhex("89504e470d0a1a0a"))}
+DOC_FIELDS = "id reference document_type mime_type size_bytes created_at"
+RESULT_FIELDS = ("assessment_number assessed_at affordability verified_income household_expenses "
+                 "existing_debt_installments proposed_installment maximum_affordable_installment "
+                 "headroom dti_percent checks bureau_score policy_score recommendation "
+                 "decision_reference reasons conditions")
+
+
+class Registration(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    branch_id: UUID
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(min_length=1, max_length=100)
+    national_id: str = Field(pattern=r"^[0-9]{12}$")
+    phone: str = Field(pattern=r"^(?:[+]?(?:266))?[0-9]{8}$")
+    date_of_birth: date
+    gender: str = Field(pattern="^(male|female|other)$")
+    district: str = Field(min_length=1, max_length=100)
+    physical_address: str = Field(min_length=3, max_length=500)
+    employment_status: str = Field(pattern="^(employed|self_employed|unemployed|student|pensioner)$")
+    employer_name: str | None = Field(default=None, max_length=200)
+    monthly_income: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    existing_loan_total: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    consent_to_share_profile: bool = Field(strict=True)
+    consent_to_credit_checks: bool = Field(strict=True)
+
+
 class Command(BaseModel):
+    registration: Registration | None = None
+    verified_income: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)
+    household_expenses: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
+    existing_debt_installments: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
+    policy_id: UUID | None = None
+
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     target: UUID | None = None
     product: UUID | None = None
@@ -112,13 +149,19 @@ class Desk:
         self.headers = {"Authorization":"Bearer " + record.access_token,
                         "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
 
-    def call(self, path, method="GET", body=None, params=None, pdf=False):
-        response = self.client.request(method, self.root + path, headers=self.headers, json=body,
+    def call(self, path, method="GET", body=None, params=None, pdf=False, upload=None, attachment=False):
+        response = self.client.request(method, self.root + path, headers=self.headers,
+                                       **({"data":body, "files":upload} if upload else {"json":body}),
                                        params=params, follow_redirects=False, timeout=25)
         if response.status_code in (400, 401, 403, 404, 409, 422, 429):
             raise Denied(response.status_code)
         require(response.status_code in (200, 201) and len(response.content) <= 24_000_000, 502)
         mime = response.headers.get("content-type", "").split(";")[0].lower()
+        if attachment:
+            require(mime in TYPES and response.content.startswith(TYPES[mime][1]), 502)
+            return Response(response.content, media_type=mime, headers={
+                **NO_STORE, "Content-Disposition": f'attachment; filename="Client-document.{TYPES[mime][0]}"',
+                "X-Content-Type-Options":"nosniff", "Content-Security-Policy":"sandbox"})
         if pdf:
             require(mime == "application/pdf" and response.content.startswith(b"%PDF-"), 502)
             return Response(response.content, media_type=mime, headers={
@@ -174,7 +217,66 @@ class Desk:
         cap = {"clients":100, "applications":500, "contracts":500, "cases":250}.get(op, 100)
         return {"rows":results, "at_limit":len(results) >= cap}
 
-    def run(self, op, q):
+    def branches(self):
+        from .staff_registration_branches_routes import _verified_branches
+        return _verified_branches(self.call("branches/", params={"limit":100}), self.actor)
+
+    def onboarding(self, op, q, can_write, upload):
+        if op == "branches":
+            return {"rows":self.branches()}
+        if op == "register":
+            require(can_write, 403)
+            reg = q.registration
+            require(reg and q.acknowledged and reg.consent_to_share_profile and reg.consent_to_credit_checks)
+            require(reg.date_of_birth < date.today())
+            require(any(b["id"] == str(reg.branch_id) for b in self.branches()), 403)
+            body = reg.model_dump(mode="json", exclude_none=True)
+            # Never issue reusable customer credentials to a staff browser.
+            body["has_existing_loans"] = reg.existing_loan_total > 0
+            row = self.scope(self.call("company-clients/assisted-onboarding", "POST", body), "clients")
+            require(row["branch_id"] == str(reg.branch_id), 403)
+            return pick(row,"id account_reference full_name status opening_fee_amount opening_fee_currency opening_fee_status")
+        client = self.one("clients", q.target)
+        path = f"company-clients/{q.target}"
+        if op == "upload":
+            require(can_write and client["status"]=="active", 403)
+            require(upload and q.choice in DOCUMENTS and q.confirm == client["account_reference"])
+            content, mime = upload
+            require(mime in TYPES and content.startswith(TYPES[mime][1]))
+            files = {"file":(q.choice+"."+TYPES[mime][0],content,mime)}
+            result = self.call(path+"/documents","POST",
+                               {"document_type":q.choice,"is_confidential":"true"}, upload=files)
+            require(result["is_confidential"] is True and result["document_type"]==q.choice,502)
+            return pick(result,DOC_FIELDS)
+        profile = self.call(path+"/profile")
+        self.scope(profile["client"],"clients",q.target)
+        docs = [pick(row,DOC_FIELDS) for row in profile["documents"] if row["mime_type"] in TYPES]
+        if op == "documents":
+            return {"rows":docs}
+        require(q.quote and any(item["id"]==str(q.quote) for item in docs),403)
+        return self.call(path+f"/files/{q.quote}/content",attachment=True)
+
+    def underwriting(self, op, q, can_write):
+        app = self.one("applications",q.target)
+        path = f"origination/applications/{q.target}/underwriting"
+        if op == "score":
+            require(can_write and self.role in ANALYSTS,403)
+            require(app["application_reference"]==q.confirm and app["status"] in ("draft","submitted","under_review"),409)
+            require(q.acknowledged and q.revision and q.policy_id and q.verified_income and q.evidence
+                    and q.household_expenses is not None and q.existing_debt_installments is not None)
+            data = pick(q.model_dump(mode="json"),"revision policy_id verified_income household_expenses existing_debt_installments evidence")
+            result = self.call(path,"POST",dict(data,reference=q.confirm,verified=True))
+        else:
+            result = self.call(path)
+        self.scope(result,"applications",q.target)
+        latest = pick(result["latest"],RESULT_FIELDS) if result["latest"] else None
+        if op=="score":
+            require(latest,502)
+            return latest
+        return {"latest":latest,"revision":result["revision"],
+                "policies":[pick(p,"id name version") for p in result["policies"]]}
+
+    def run(self, op, q, upload=None):
         can_write = self.mode in ("origination", "full")
         cash = self.mode in ("cash", "full")
         if op == "access":
@@ -186,6 +288,10 @@ class Desk:
             require(op in {"loans","reference","loan-information","repayment-schedule","payment-history",
                            "receipts","receipt-pdf","preview","repay","statement","payments",
                            "integrity","disburse","settle","settlements","quote","pending","decide"},403)
+        if op in ("register","branches","documents","upload","document"):
+            return self.onboarding(op,q,can_write,upload)
+        if op in ("underwriting","score"):
+            return self.underwriting(op,q,can_write)
         if op in ("new-product","activate","deactivate"):
             require(can_write and self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}, 403)
             if op == "new-product":
@@ -242,7 +348,7 @@ class Desk:
         require(q.target)
         uid = str(q.target)
         if op == "contract-pdf":
-            require(self.wide, 403)
+            require(self.role in LENDERS, 403)
             return self.call(f"origination/contracts/{uid}/pdf", pdf=True)
         if op == "create":
             require(can_write, 403)
@@ -347,7 +453,9 @@ class Desk:
         if op == "contract":
             require(can_write and self.role in VOTERS | {"LOAN_OFFICER"}, 403)
             require(q.confirm == ref and loan["status"] == "approved", 409)
-            row = self.call(f"origination/loans/{uid}/contract","POST",{})
+            require(q.acknowledged and len(q.name)<=200)
+            row = self.call(f"origination/loans/{uid}/contract","POST",{
+                "template_style":"loanhub_standard", "include_mandate":False, "witness_name":q.name or None})
             require(row["company_id"] == self.company and row["loan_id"] == uid, 403)
             return compact(row,"contracts")
         if op == "settlements":
@@ -417,8 +525,40 @@ def screen(asset: str, request: Request):
         "Content-Security-Policy":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"})
 
 
+@router.post("/upload/{account}/{category}")
+async def upload_document(request: Request, account: UUID, category: str):
+    mime = request.headers.get("content-type", "")
+    limit = 5 * 1024 * 1024
+    if category not in DOCUMENTS or mime not in TYPES:
+        return Response(status_code=415, headers=NO_STORE)
+    if (not re.fullmatch(r"[0-9]{1,8}",request.headers.get("content-length",""))
+            or int(request.headers["content-length"]) > limit):
+        return Response(status_code=413, headers=NO_STORE)
+    cfg = _config(request)
+    if not cfg or getattr(request.app.state, "lending_mode","") not in ("origination","full"):
+        return Response(status_code=403,headers=NO_STORE)
+    if (request.headers.get("origin") != cfg.public_origin.rstrip("/")
+            or request.headers.get("sec-fetch-site")!="same-origin"
+            or not request.cookies.get(COOKIE) or not request.headers.get("x-csrf-token")):
+        return Response(status_code=403,headers=NO_STORE)
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content)+len(chunk)>limit:
+            return Response(status_code=413, headers=NO_STORE)
+        content.extend(chunk)
+    ref=request.headers.get("x-account-reference","")
+    if not ref or len(ref)>150:
+        return Response(status_code=422, headers=NO_STORE)
+    q=Command(target=account,choice=category,confirm=ref)
+    return await run_in_threadpool(_dispatch,"upload",request,q,(bytes(content),mime))
+
+
 @router.post("/{op}")
 def command(op: str, request: Request, q: Command):
+    return _dispatch(op, request, q)
+
+
+def _dispatch(op, request, q, upload=None):
     mode = getattr(request.app.state,"lending_mode","")
     cfg = _config(request)
     try:
@@ -442,7 +582,7 @@ def command(op: str, request: Request, q: Command):
             require(verified.user_id==employee.user_id and verified.role==employee.role and
                     verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
-            result = Desk(client,cfg,employee,record,mode).run(op,q)
+            result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
         if isinstance(result,Response):
             return result
         return JSONResponse(safe_json(result), headers=NO_STORE)

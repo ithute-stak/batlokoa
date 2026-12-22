@@ -35,7 +35,7 @@ from database.models.person import Person
 from database.models.professional_lending import DirectLoanApplication
 from database.models.user import User
 from database.session import engine, SessionLocal, get_db
-from routers import auth, company_clients, loan_products, loans, origination, professional_lending, credit_committee
+from routers import branches, auth, company_clients, loan_products, loans, origination, professional_lending, credit_committee
 from utils.decode_encode_token import PUBLIC_KEY
 
 WEB = "https://batlokoa.example.test"
@@ -55,8 +55,8 @@ def seed():
                     status=CompanyStatus.APPROVED,is_active=True)])
         db.flush()
         db.add_all([CompanyStaff(company_id=company,user_id=staff.id,role=UserRole.COMPANY_OWNER,is_primary=True),
-                    Person(user_id=client.id,first_name="Test",last_name="Client"),
-                    Borrower(id=borrower,user_id=client.id,employment_status=EmploymentStatus.EMPLOYED),
+                    Person(user_id=client.id,first_name="Test",last_name="Client",date_of_birth=date(1990,1,1)),
+                    Borrower(id=borrower,user_id=client.id,consent_to_credit_checks=True,employment_status=EmploymentStatus.EMPLOYED),
                     CompanyBranch(id=branch,company_id=company,name="Test",district="Maseru"),
                     OriginationPolicy(company_id=company,currency="LSL",require_kyc_verified=True),
                     LoanProduct(company_id=company,name="Study",min_amount=100,max_amount=5000,
@@ -75,7 +75,7 @@ def session():
 def run():
     seed()
     hub = FastAPI()
-    for module in (auth,company_clients,loan_products,loans,origination,professional_lending,credit_committee):
+    for module in (branches,auth,company_clients,loan_products,loans,origination,professional_lending,credit_committee):
         hub.include_router(module.router,prefix="/api/v1")
     hub.dependency_overrides[get_db]=session
     local=TestClient(hub,base_url=HUB)
@@ -107,6 +107,50 @@ def run():
 
         assert call("access")["wide"]
         person,=call("clients",search="Test")["rows"]
+        branch_row,=call("branches")["rows"]
+        registration=dict(branch_id=branch_row["id"],national_id="000000000019",first_name="Demo",
+            last_name="Applicant",gender="female",phone="50000018",date_of_birth="1991-01-01",
+            district="Maseru",physical_address="Sample road",employment_status="employed",
+            employer_name="Example",monthly_income="7500",existing_loan_total="0",
+            consent_to_share_profile=True,consent_to_credit_checks=True)
+        created=call("register",registration=registration,acknowledged=True)
+        assert "national_id" not in created and created["status"]=="active"
+        call("register",409,registration=registration,acknowledged=True)
+        with SessionLocal() as db:
+            old=User(phone="50000017",password_hash="unused",role=UserRole.BORROWER,is_verified=True)
+            db.add(old)
+            db.flush()
+            db.add(Person(user_id=old.id,first_name="Existing",last_name="Applicant",
+                          national_id="000000000017",date_of_birth=date(1991,1,1)))
+            existing=Borrower(user_id=old.id,employment_status=EmploymentStatus.EMPLOYED,
+                              consent_to_share_profile=True,consent_to_credit_checks=True,
+                              employer_name="Preserve",monthly_income=4000)
+            db.add(existing)
+            db.flush()
+            existing_id=existing.id
+            db.commit()
+        linked=dict(registration,national_id="000000000017")
+        call("register",409,registration=linked,acknowledged=True)
+        call("register",registration=dict(linked,phone="50000017"),acknowledged=True)
+        with SessionLocal() as db:
+            preserved=db.get(Borrower,existing_id)
+            assert preserved.employer_name=="Preserve" and preserved.monthly_income==4000
+        from io import BytesIO
+        from reportlab.pdfgen.canvas import Canvas
+        stream=BytesIO()
+        page=Canvas(stream)
+        page.drawString(50,500,"Synthetic evidence")
+        page.save()
+        upload=client.post("/api/v1/staff/lending/upload/"+created["id"]+"/payslip",
+            headers={"content-type":"application/pdf","x-account-reference":created["account_reference"]},
+            content=stream.getvalue())
+        assert upload.status_code==200,upload.status_code
+        stored,=call("documents",target=created["id"])["rows"]
+        assert stored["id"]==upload.json()["id"]
+        response=client.post("/api/v1/staff/lending/document",json=dict(target=created["id"],quote=stored["id"]))
+        assert response.content==stream.getvalue()
+        call("document",403,target=person["id"],quote=stored["id"])
+        print("PASS: new client, duplicate rejection, private file round trip and account isolation")
         product,=call("products")["rows"]
         assert "borrower_id" not in person
         assert not call("loans")["rows"]
@@ -173,6 +217,47 @@ def run():
         assert call("submit",**args)["status"]=="submitted"
         assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
         assert call("applications")["rows"][0]["id"]==draft["id"]
+        from database.models.lending_operations import CreditBureauEnquiry, CreditDecisionPolicy
+        from database.models.origination import OriginationIntegrationConfiguration
+        with SessionLocal() as db:
+            db.add(CreditDecisionPolicy(company_id=company,name="Example",status="active"))
+            db.commit()
+        budget=call("underwriting",target=draft["id"])
+        checks=dict(**args,policy_id=budget["policies"][0]["id"],revision=budget["revision"],
+                    verified_income="7500",household_expenses="2000",existing_debt_installments="500",
+                    evidence="CASE-1234",acknowledged=True)
+        call("score",409,**checks)
+        with SessionLocal() as db:
+            now=datetime.now(timezone.utc).replace(tzinfo=None)
+            db.add(OriginationIntegrationConfiguration(company_id=company,provider="experian",is_enabled=True))
+            db.add(CreditBureauEnquiry(company_id=company,borrower_id=borrower,application_id=draft["id"],
+                provider="experian",enquiry_reference="SYNTHETIC",status="completed",consent_confirmed=True,
+                requested_at=now,completed_at=now,score=650,monthly_obligations=500))
+            db.commit()
+        with SessionLocal() as db:
+            report=db.query(CreditBureauEnquiry).one()
+            report.expires_at=now-timedelta(minutes=1)
+            db.commit()
+        call("score",409,**checks)
+        with SessionLocal() as db:
+            from database.models.origination import AffordabilityAssessment
+            assert db.query(AffordabilityAssessment).count()==0
+            report=db.query(CreditBureauEnquiry).one()
+            report.expires_at=now+timedelta(hours=1)
+            report.consent_confirmed=False
+            db.commit()
+        call("score",409,**checks)
+        with SessionLocal() as db:
+            assert db.query(AffordabilityAssessment).count()==0
+            db.query(CreditBureauEnquiry).one().consent_confirmed=True
+            db.commit()
+        result=call("score",**checks)
+        assert result["bureau_score"]==650 and 0<=Decimal(result["policy_score"])<=100
+        assert Decimal(result["proposed_installment"])>0
+        call("score",409,**checks)
+        latest=call("underwriting",target=draft["id"])["latest"]
+        assert latest["decision_reference"]==result["decision_reference"]
+        print("PASS: bureau prerequisite, affordability, policy score, stale revision and retrieval")
         case=call("intake",**args)
         assert call("cases")["rows"][0]["id"]==case["id"]
         assessment=call("assessment",target=case["id"],confirm=case["case_reference"],
@@ -201,6 +286,24 @@ def run():
         print("PASS: assessment, existing loan, instalments, repayment preview and cash gate")
         with SessionLocal() as db:
             assert db.query(ClientCompanyLoan).one().balance==75
+            approved=ClientCompanyLoan(company_id=company,borrower_id=borrower,branch_id=branch,
+                loan_reference="TEST-APPROVED",folio_number="TEST-002",folio_company_code="TEST",
+                folio_group_code="PILOT",folio_sequence=2,principal_amount=150,total_repayable=150,
+                repayment_period=1,installment_amount=150,amount_paid=0,balance=150,status=LoanStatus.APPROVED)
+            approved.installments.append(RepaymentInstallment(installment_number=1,
+                due_date=date.today()+timedelta(days=30),principal_due=150,total_due=150,paid_amount=0))
+            db.add(approved)
+            db.commit()
+            ref=dict(target=str(approved.id),confirm=approved.loan_reference,acknowledged=True)
+        call("disburse",403,**ref)
+        agreement=call("contract",**ref)
+        assert agreement["status"]=="awaiting_signatures"
+        assert call("contract",**ref)["id"]==agreement["id"]
+        pdf=client.post("/api/v1/staff/lending/contract-pdf",json={"target":agreement["id"]})
+        assert pdf.content.startswith(b"%PDF-")
+        with SessionLocal() as db:
+            assert db.query(ClientCompanyLoan).filter_by(loan_reference="TEST-APPROVED").one().disbursed_at is None
+            print("PASS: approved fixture, repeat-safe agreement, private PDF and disabled disbursement")
             db.query(CompanyStaff).update({"is_active":False})
             db.commit()
         call("applications",401)
