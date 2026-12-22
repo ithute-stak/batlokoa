@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .oidc_login import LoginDenied, LoginUnavailable, OidcLoginService
 from .sessions import PostgresSessionStore, SessionDenied
@@ -62,7 +62,10 @@ async def activate(request: Request):
             raise ValueError
     except (ValueError, TypeError, KeyError):
         return JSONResponse({"code":"INVALID_ACTIVATION"}, status_code=422)
-    url, state = await config.login.begin(activation=body["code"])
+    try:
+        url, state = await config.login.begin(activation=body["code"])
+    except Exception:
+        return unavailable()
     response = JSONResponse({"location":url}, headers={"Cache-Control":"no-store"})
     response.set_cookie(STATE_COOKIE, state, secure=True, httponly=True,
                         samesite="lax", max_age=300, path="/")
@@ -99,6 +102,15 @@ async def finish_login(request: Request, code: str = "", state: str = ""):
     except (LoginDenied, LoginUnavailable, SessionDenied):
         response = JSONResponse({"code": "LOGIN_FAILED"}, status_code=401,
                                 headers={"Cache-Control": "no-store"})
+        if "text/html" in request.headers.get("accept", ""):
+            response = HTMLResponse(
+                '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
+                '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
+                '<p>Use your verified phone number. For first-time access, enter the latest code '
+                'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
+                '<a href="/">Return to Batlokoa</a></main></html>',
+                status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
+                                          "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
     else:
         response = RedirectResponse(config.public_origin.rstrip("/") + "/",
                                     status_code=303,

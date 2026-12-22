@@ -52,7 +52,7 @@ from database.models.professional_lending import DirectLoanApplication
 from database.models.repayment import RepaymentInstallment
 from database.models.user import User, RefreshToken
 from database.session import engine, SessionLocal, get_db
-from routers import auth, origination, borrower_portal as portal
+from routers import auth, origination, professional_lending, borrower_portal as portal
 from utils.decode_encode_token import PUBLIC_KEY
 
 ISSUER = "https://identity.example.test"
@@ -133,7 +133,8 @@ def seed():
         return owner.id, authenticate_user(owner,session_jti=staff_jti), db.query(CompanyBorrowerAccount).one().id
 
 
-def verify_queue_and_seed_ledger(ref, due):
+def submit_for_review(ref, desk):
+    from backend.app.company_lending import Command
     with SessionLocal() as db:
         draft = db.query(DirectLoanApplication).one()
         assert draft.application_reference == ref and draft.status == "draft"
@@ -142,7 +143,14 @@ def verify_queue_and_seed_ledger(ref, due):
         assert draft.first_payment_date == due and len(draft.installment_due_dates) == 3
         assert draft.loan_id is None and not db.query(ClientCompanyLoan).count()
         print("PASS: one branch draft, no credit issued")
-        # Separate existing-loan fixture. No approval or disbursement call.
+        request = Command(target=draft.id, confirm=ref, note="Review synthetic application")
+    assert desk.run("submit",request)["status"]=="submitted"
+    assert desk.run("review",request)["status"]=="under_review"
+
+
+def seed_ledger(due):
+    with SessionLocal() as db:
+        # Separate existing ledger history, unrelated to the new application.
         loan = ClientCompanyLoan(company_id=COMPANY, borrower_id=BORROWER, branch_id=BRANCH,
             loan_reference="TEST-LEDGER", folio_number="TEST-001", folio_company_code="TEST",
             folio_group_code="PILOT", folio_sequence=1, principal_amount=100, total_repayable=100,
@@ -166,13 +174,27 @@ async def verify_signing(local, browser, headers, due):
         db.add_all([CompanyStaff(user_id=uid,company_id=COMPANY,role=UserRole.COMPANY_OWNER,is_primary=True),
                     Person(user_id=uid,first_name="Demo",last_name="Manager"),
                     RefreshToken(user_id=uid,jti=jti,expires_at=datetime.now()+timedelta(hours=1))])
+        # Fixture for the external committee outcome, never a production approval path.
+        application=db.query(DirectLoanApplication).one()
+        assert application.status=="under_review" and application.credit_committee_required
+        amount=application.requested_amount
         approved=ClientCompanyLoan(company_id=COMPANY,borrower_id=BORROWER,branch_id=BRANCH,
+            direct_application_id=application.id,origination_channel=application.channel,
             loan_reference="TEST-APPROVED",folio_number="TEST-002",folio_company_code="TEST",
-            folio_group_code="PILOT",folio_sequence=2,principal_amount=150,total_repayable=150,
-            repayment_period=1,installment_amount=150,amount_paid=0,balance=150,status=LoanStatus.APPROVED)
-        approved.installments.append(RepaymentInstallment(installment_number=1,
-            due_date=due,principal_due=150,total_due=150,paid_amount=0))
+            folio_group_code="PILOT",folio_sequence=2,principal_amount=amount,total_repayable=amount,
+            repayment_period=application.term_count,installment_amount=amount//3,amount_paid=0,
+            first_payment_due=due,balance=amount,status=LoanStatus.APPROVED)
+        for i,when in enumerate(application.installment_due_dates,1):
+            part=amount//3 if i<3 else amount-2*(amount//3)
+            approved.installments.append(RepaymentInstallment(installment_number=i,
+                due_date=date.fromisoformat(when),principal_due=part,total_due=part,paid_amount=0))
         db.add(approved)
+        db.flush()
+        application.loan_id=approved.id
+        application.status="approved"
+        application.approved_amount=amount
+        application.approved_at=datetime.now()
+        application.approved_by_user_id=uid
         db.commit()
         loan_id=approved.id
         staff_token=authenticate_user(staff,session_jti=jti)
@@ -195,7 +217,13 @@ async def verify_signing(local, browser, headers, due):
     contract=local.post("/api/v1/origination/loans/"+str(loan_id)+"/contract",
                         headers=desk.headers,json={"include_mandate":False})
     assert contract.status_code==201,contract.status_code
-    item,=(await browser.get(API)).json()["agreements"]
+    portfolio=(await browser.get(API)).json()
+    item,=portfolio["agreements"]
+    tracked,=portfolio["applications"]
+    assert tracked["status"]=="approved" and tracked["approved_minor"]==120055
+    assert item["reference"]=="TEST-APPROVED"
+    assert sum(i["due_minor"] for row in portfolio["loans"] if row["reference"]==item["reference"]
+               for i in row["schedule"])==tracked["approved_minor"]
     assert item["can_sign"] and item["id"]==contract.json()["id"]
     other_view=local.get("/api/v1/borrower-portal",headers=other_headers).json()
     assert not other_view["agreements"] and not other_view["applications"] and not other_view["loans"]
@@ -230,7 +258,9 @@ async def verify_signing(local, browser, headers, due):
         assert db.query(LoanContract).one().locked_at
         assert db.query(AuditLog).filter_by(action="agreement.electronic_signature").count()==2
         assert db.get(ClientCompanyLoan,loan_id).disbursed_at is None
-        assert db.query(DirectLoanApplication).one().status=="draft"
+        assert db.query(DirectLoanApplication).one().loan_id==loan_id==db.query(LoanContract).one().loan_id
+        assert db.get(ClientCompanyLoan,loan_id).amount_paid==0
+        print("PASS: same application, branch submission, review, simulated credit decision and signed loan")
     print("PASS: exact PDF, customer signature, manager countersignature, locked copy and no disbursement")
 
 
@@ -240,6 +270,7 @@ async def run():
     uid, staff_token, account_id = seed()
     hub = FastAPI()
     hub.include_router(origination.router,prefix="/api/v1")
+    hub.include_router(professional_lending.router,prefix="/api/v1")
     hub.include_router(auth.router, prefix="/api/v1")
     hub.include_router(portal.router, prefix="/api/v1")
 
@@ -325,6 +356,8 @@ async def run():
         assert (await login()).status_code == 401
         issuer.subject = SUBJECT
         assert (await browser.post("/api/v1/auth/activate",json={"code":code,"consent":False})).status_code==422
+        assert (await browser.post("/api/v1/auth/activate",json={"code":code,"consent":True},
+                                   headers={"origin":"https://other.example.test"})).status_code==403
         assert (await login(old)).status_code==401
         issuer.verified=False
         assert (await login(code)).status_code==401
@@ -336,6 +369,10 @@ async def run():
         result = await login(code)
         assert result.status_code==303 and "bp1_" not in str(result.headers)
         assert (await login(code)).status_code==401
+        with SessionLocal() as db:
+            customer=db.query(User).filter_by(phone="50000000").one()
+            assert not customer.is_verified and customer.auth_user_id is None
+            assert db.execute(text("SELECT count(*) FROM borrower_portal_links WHERE code_hash IS NULL AND linked_at IS NOT NULL")).scalar()==1
         blocked("issue-access")
         assert await pool.fetchval("SELECT count(*) FROM pilot_links.customer_account_links")==1
         assert await pool.fetchval("SELECT count(*) FROM pilot_links.customer_grants")==1
@@ -367,13 +404,24 @@ async def run():
             assert (await browser.post(submit, json=dict(payload, months=4), headers=headers)).status_code == 409
             duplicate = await browser.post(submit, json=dict(payload, request_id=str(uuid4())), headers=headers)
             assert duplicate.status_code == 409
-            verify_queue_and_seed_ledger(first.json()["application"]["reference"], due)
+            submit_for_review(first.json()["application"]["reference"],desk)
+            seed_ledger(due)
             snapshot = (await browser.get(API)).json()
-            assert snapshot["applications"] == [first.json()["application"]]
+            tracked, = snapshot["applications"]
+            assert tracked["reference"]==first.json()["application"]["reference"]
+            assert tracked["status"]=="under_review" and tracked["submitted_at"] and tracked["reviewed_at"]
             loan, = snapshot["loans"]
             assert loan["balance_minor"] == 7500 and loan["schedule"][0]["paid_minor"] == 2500
             print("PASS: application tracking, ledger and repayment schedule")
             await verify_signing(local, browser, headers, due)
+            with SessionLocal() as db:
+                db.query(BorrowerKYCProfile).one().fraud_flag=True
+                db.commit()
+            assert (await browser.get(API)).status_code==403
+            with SessionLocal() as db:
+                db.query(BorrowerKYCProfile).one().fraud_flag=False
+                db.commit()
+            assert (await browser.get(API)).status_code==200
             assert desk.run("revoke-access",command)["status"]=="revoked"
             assert (await login()).status_code==401
             assert (await browser.get(API)).status_code == 403
