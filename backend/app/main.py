@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 
+from .company_lending import router as lending_router
 from .borrower_portal import router as borrower_portal_router
 from .customer_loans_api import router as customer_loans_router
 from .session_loan_reads import router as session_loan_reads_router
@@ -87,6 +88,7 @@ async def financial_routes_disabled() -> JSONResponse:
 # Customer loan reads are opt-in, authenticated and default to HTTP 503.
 app.include_router(customer_loans_router)
 app.include_router(borrower_portal_router)
+app.include_router(lending_router)
 
 # Session-based loan access is separately opt-in; default remains HTTP 503.
 app.include_router(session_loan_reads_router)

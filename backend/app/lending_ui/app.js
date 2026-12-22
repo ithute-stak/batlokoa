@@ -1,0 +1,224 @@
+'use strict';
+const $=s=>document.querySelector(s), modal=$('dialog'), panel=$('article');
+const views={
+ loans:['Loan portfolio','loan_reference folio_number status balance maturity_date'],
+ overdue:['Arrears','loan_reference status balance maturity_date'],
+ clients:['Clients','account_reference full_name status'],
+ applications:['Applications','application_reference borrower_name requested_amount status'],
+ cases:['Credit committee','case_reference borrower_name requested_amount status'],
+ products:['Loan products','name min_amount max_amount is_active'],
+ contracts:['Contracts','contract_number version status'], reports:['Reports','']
+};
+const amounts=new Set('amount balance total_repayable amount_paid principal_amount requested_amount approved_amount min_amount max_amount installment_amount processing_fee total_due paid_amount settlement_amount unearned_interest_rebate original_balance loan_balance_before loan_balance_after amount_applied amount_tendered change_amount'.split(' '));
+const money=v=>'M '+Number(v).toLocaleString('en-LS',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pretty=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const value=(k,v)=>v==null?'—':amounts.has(k)?money(v):typeof v==='boolean'?(v?'Yes':'No'):Array.isArray(v)?v.join(', '):k==='status'?pretty(v):String(v);
+function el(tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;e.className=cls;return e}
+let access,view='loans',page=0,rows=[],generation=0,posting=false,query='',filter='',serverQuery='';
+function message(e){
+ const node=modal.open?$('#alert'):$('#notice');node.classList.add('error');node.textContent=e.message||'Unable to contact LoanHub.';
+}
+function button(title,action,cls=''){
+ const b=el('button',title,cls);b.type='button';b.onclick=async()=>{
+ if(b.disabled||posting)return;b.disabled=true;
+ try{await action()}catch(e){message(e)}finally{b.disabled=false}
+ };return b
+}
+function expire(){generation++;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;$('#scope').textContent='Sign in again through Staff home'}
+let initialProof;
+function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
+setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
+async function call(op,payload={},pdf=false){
+ const proof=readProof();if(!initialProof)initialProof=proof;
+ if(!proof||proof!==initialProof){expire();throw Error('Staff sign-in required.')}
+ const res=await fetch('./'+op,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-CSRF-Token':decodeURIComponent(proof)},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
+ if(res.status===401)expire();
+ if(!res.ok)throw Error(({401:'Session expired. Return to Staff home.',403:'Access denied for this role, branch or session.',404:'Record unavailable.',409:'LoanHub blocked this action. Refresh and check policy requirements.',422:'Check the amount, dates, reference and required fields.',429:'Please wait before trying again.',503:'Lending is unavailable for this deployment or session.'})[res.status]||'LoanHub did not confirm this request.');
+ if(pdf){
+  const blob=await res.blob();if(blob.type!=='application/pdf')throw Error('Document unavailable.');
+  const a=el('a');a.href=URL.createObjectURL(blob);a.download='Batlokoa-'+op+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);return
+ }
+ return res.json()
+}
+function details(obj){
+ const list=el('dl');for(const [k,v] of Object.entries(obj)){
+ if(k==='id'||k==='schedule'||v==null)continue;
+ list.append(el('dt',pretty(k)),el('dd',value(k,v)))
+ }return list
+}
+function table(data,fields,action){
+ const wrap=el('div','','scroll'),t=el('table'),h=t.createTHead().insertRow(),body=t.createTBody();
+ const keys=fields.split(' ');for(const k of keys)h.append(el('th',pretty(k)));if(action)h.append(el('th','Actions'));
+ for(const row of data){
+ const tr=body.insertRow();
+ for(const k of keys){const cell=tr.insertCell();cell.dataset.label=pretty(k);let v=value(k,row[k]);
+ if(k==='status'){if(row.is_overdue)v+=' · Overdue';cell.append(el('span',v,'badge '+(row.is_overdue||v==='Overdue'?'late':['Active','Paid','Approved','Completed'].includes(v)?'good':'')))}
+ else cell.textContent=v}
+ if(action){const cell=tr.insertCell();cell.className='action';cell.append(action(row))}
+ }wrap.append(t);return wrap
+}
+function show(title,...children){
+ $('h2').textContent=title;panel.replaceChildren(...children);$('#alert').textContent='';
+ if(!modal.open)modal.showModal();modal.scrollTop=0
+}
+$('#close').onclick=()=>{if(!posting)modal.close()};
+modal.onclose=()=>{panel.replaceChildren();modal.querySelector("h2").textContent=''};
+modal.oncancel=e=>{if(posting)e.preventDefault()};
+function controls(...items){const d=el('div','','actions');d.append(...items.filter(Boolean));return d}
+function draw(){
+ const data=rows.filter(row=>(!filter||row.status===filter)&&(!query||Object.values(row).some(v=>typeof v==='string'&&v.toLowerCase().includes(query.toLowerCase()))));
+ const metrics=$('#metrics');metrics.replaceChildren();
+ function metric(label,val){const d=el('div','','metric');d.append(el('small',label),el('b',val));metrics.append(d)}
+ metric('Records shown',data.length);
+ if(['loans','overdue'].includes(view)){
+ const sum=k=>money(data.reduce((n,r)=>n+Math.round(Number(r[k])*100),0)/100);
+ metric('Outstanding on page',sum('balance'));metric('Paid on page',sum('amount_paid'));metric('Overdue on page',data.filter(r=>r.is_overdue).length)
+ }else if(view==='applications'){metric('Drafts shown',data.filter(r=>r.status==='draft').length);metric('Awaiting review',data.filter(r=>r.status==='submitted').length)}
+ $('#records').replaceChildren(data.length?table(data,views[view][1],row=>button('Open',()=>openRow(row))):el('p','No matching records on this page.'));
+}
+async function load(){
+ if(!access||posting)return;
+ const gen=++generation;
+ for(const k of ['#records','#toolbar','#metrics','footer'])$(k).replaceChildren();
+ rows=[];$('#notice').className='';$('#notice').textContent='Loading…';
+ $('h1').textContent=views[view][0];
+ for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
+ if(view==='reports'){reports();return}
+ const data=await call(view==='overdue'?'loans':view,{page,search:serverQuery});if(gen!==generation)return;
+ rows=data.rows.filter(r=>view!=='overdue'||r.is_overdue);
+ const search=el('input');search.type='search';search.placeholder=view==='clients'?'Name or account reference':'Filter records';search.value=view==='clients'?serverQuery:query;search.ariaLabel=search.placeholder;
+ const tool=$('#toolbar');tool.append(search);
+ if(view==='clients'){
+ const find=()=>{serverQuery=search.value.trim();return load()};
+ tool.append(button('Find client',find,'primary'));search.onkeydown=e=>{if(e.key==='Enter')find().catch(message)}
+ }else search.oninput=()=>{query=search.value.trim();draw()};
+ if(view==='products'&&access.configure&&access.write)tool.append(button('New product',()=>form('Create inactive product',{},'new-product',[
+  ['name','Product name'],select('choice','Calculation method',['micro_loan','simple_interest','flat_rate','compound_interest','reducing_balance','daily_accrual_reducing']),
+  ['min_amount','Minimum amount','number'],['max_amount','Maximum amount','number'],['min_term_months','Minimum months','number'],['max_term_months','Maximum months','number'],
+  ['interest_rate_percent','Interest rate (%)','number'],['processing_fee','Processing fee (LSL)','number']]),'primary'));
+ if(view==='loans')tool.append(button('Find exact reference',async()=>{
+ const reference=search.value.trim();if(!reference)throw Error('Enter a full loan reference.');
+ const result=await call('reference',{search:reference});await openRow(result,true)
+ }));
+ const states=[...new Set(rows.map(r=>r.status).filter(Boolean))];
+ if(states.length){const select=el('select');select.ariaLabel='Filter status';select.add(new Option('All statuses',''));for(const s of states)select.add(new Option(pretty(s),s));select.value=states.includes(filter)?filter:'';filter=select.value;select.onchange=()=>{filter=select.value;draw()};tool.append(select)}else filter='';
+ const pages=['loans','overdue','products'].includes(view);
+ $('#notice').textContent=pages?'Page '+(page+1)+' · Metrics reflect the displayed records only.':data.at_limit?'LoanHub result limit reached. Some records may be omitted.':'';
+ if(pages){if(page)$('footer').append(button('Previous',()=>{page--;filter=query='';return load()}));if(data.at_limit)$('footer').append(button('Next page',()=>{page++;filter=query='';return load()}))}
+ draw()
+}
+function reports(){
+ $('#notice').textContent='Select any date within the reporting week or month.';
+ const d=el('input');d.type='date';d.ariaLabel='Reporting date';d.value=new Date().toISOString().slice(0,10);
+ $('#records').append(d,controls(...['weekly','monthly','payments'].map(key=>button(key==='payments'?'Monthly payments PDF':pretty(key)+' cash statement PDF',()=>call(key==='payments'?key:'statement',{period:d.value,choice:key},true)))))
+}
+function form(title,row,op,fields,extra={}){
+ const box=el('div'),inputs={},summary=details(row);
+ const ref=row.case_reference||row.application_reference||row.loan_reference||row.account_reference||row.name;
+ for(const [k,label,kind,options] of fields){
+ const input=el(kind==='select'?'select':kind==='textarea'?'textarea':'input');
+ if(input.tagName==='INPUT')input.type=kind||'text';
+ if(kind==='select'){input.add(new Option('Choose…',''));for(const [v,t] of options)input.add(new Option(t,v))}
+ if(kind==='number'){input.min=['processing_fee','interest_rate_percent'].includes(k)?'0':'0.01';input.step=k.endsWith('months')?'1':k==='interest_rate_percent'?'0.001':'0.01'}
+ input.required=true;input.name=k;const l=el('label',label);l.append(input);box.append(l);inputs[k]=input
+ }
+ const data={target:row.id,confirm:ref,...extra};
+ show(title,summary,box,controls(button('Review',async()=>{
+ for(const [k,input] of Object.entries(inputs)){
+ if(!input.reportValidity())return;data[k]=input.type==='checkbox'?input.checked:input.value.trim();
+ }
+ if(data.dates)data.dates=data.dates.split(/[\s,]+/);
+ let preview;
+ if(op==='repay'){
+ preview=await call('preview',data);data.expected_balance=preview.loan_balance_after;
+ if(preview.early_settlement_required||Number(preview.change_amount)>0){show('Review required',details(preview),el('p','Use the settlement process or enter the exact amount due.'));return}
+ }
+ if(['repay','disburse','settle'].includes(op))data.key=crypto.randomUUID();
+ const visible=Object.fromEntries(Object.entries(data).filter(([k])=>!['target','key','quote','product'].includes(k)));
+ if(inputs.product)visible.product=inputs.product.selectedOptions[0].text;
+ const send=button('Confirm · '+title,async()=>{
+ posting=true;$('#close').disabled=true;
+ try{
+ const result=await call(op,data);
+ show('LoanHub response',details(result),el('p','Check the returned status before proceeding.'));
+ }catch(e){
+ if(access)show('Check the record',el('p',e.message),el('p','If submission was interrupted, verify the record before trying again.'));
+ else message(e)
+ }finally{posting=false;$('#close').disabled=false;load().catch(message)}
+ },'primary');
+ show('Confirm action',details(visible),preview?details(preview):el('p','Review the reference and details before sending.'),controls(send,button('Cancel',()=>modal.close())))
+ },'primary')))
+}
+const amount=['amount','Amount (LSL)','number'],reason=['note','Reason or review notes','textarea'];
+const evidence=['evidence','Cash evidence reference'];
+const select=(k,title,values)=>[k,title,'select',values.map(x=>[x,pretty(x)])];
+async function openRow(r,fromClient=false){
+ const view=fromClient?'loans':document.querySelector('nav .active').dataset.view;
+ const a=access, target=r.id, actions=controls(), children=[details(r),actions];
+ const add=(name,f)=>actions.append(button(name,f));
+ const doc=(op,name)=>add(name,()=>call(op,{target},true));
+ const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
+ let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
+ if(view==='clients')add('Client loans',async()=>{
+ const data=await call('client-loans',{target});
+ show('Loans · '+r.full_name,data.rows.length?table(data.rows,views.loans[1],loan=>button('Open',()=>openRow(loan,true))):el('p','No loans on this account.'))
+ });
+ if(view==='clients'&&a.write&&r.status==='active')add('New application',async()=>{
+ const products=(await call('products')).rows.filter(p=>p.is_active);
+ if(!products.length)throw Error('No active products available.');
+ form('Create draft',r,'create',[['product','Product','select',products.map(p=>[p.id,p.name+' · '+money(p.min_amount)+' – '+money(p.max_amount)+' · '+p.min_term_months+'–'+p.max_term_months+' months'])],amount,['note','Loan purpose','textarea'],['dates','Each due date (YYYY-MM-DD, one per line)','textarea']])
+ });
+ if(view==='applications'){
+ if(r.channel==='credit_origination')add('Check KYC and exposure',async()=>show('Application checks',details(await call('workspace',{target}))));
+ if(a.write&&r.status==='draft'&&r.channel==='credit_origination')act('Submit for review','submit');
+ if(a.write&&['submitted','under_review'].includes(r.status)){
+ if(r.status==='submitted')act('Start review','review',[reason]);
+ if(a.analyst&&r.credit_committee_required)act('Send to committee','intake');
+ if(a.voter){if(r.application_type==='new_loan')act('Approve loan','approve',[amount,reason]);act('Reject application','reject',[reason])}
+ }}
+ if(view==='cases'){
+ doc('memo','Credit memo PDF');
+ if(a.write&&!r.final_decision){
+ if(a.analyst)act('Record assessment','assessment',[select('risk','Risk grade',['low','medium','high','critical']),select('choice','Recommendation',['approve','refer','reject']),reason]);
+ if(a.voter){act('Cast vote','vote',[select('choice','Decision',['approve','reject','abstain']),reason]);act('Finalize from votes','finalize',[reason])}
+ }}
+ if(view==='products'&&a.configure&&a.write)act(r.is_active?'Deactivate product':'Activate product',r.is_active?'deactivate':'activate');
+ if(view==='contracts')doc('contract-pdf','Contract PDF');
+ if(['loans','overdue'].includes(view)){
+ children.push(el('h3','Current repayment schedule'),table(r.schedule,'installment_number due_date total_due paid_amount status',a.write&&a.lender?i=>['paid','waived'].includes(i.status)?el('span','—'):button('Change date',()=>form('Change instalment '+i.installment_number,r,'reschedule',[['period','Agreed due date','date'],['note','Agreement note','textarea']],{quote:i.id})):null));
+ for(const op of ['loan-information','repayment-schedule','payment-history'])doc(op,pretty(op.replaceAll('-',' '))+' PDF');
+ add('Receipts',async()=>{const x=await call('receipts',{target});show('Payment receipts',x.rows.length?table(x.rows,'receipt_number payment_method amount completed_at',item=>button('PDF',()=>call('receipt-pdf',{target,quote:item.payment_id},true))):el('p','No receipts recorded.'))});
+ if(r.status==='approved'){
+ add('Payout checks',async()=>show('Payout checks',details(await call('integrity',{target}))));
+ if(a.write&&a.lender)act('Generate contract','contract');
+ if(a.cash&&a.finance)act('Record cash payout','disburse',[amount,evidence,['acknowledged','I verified the signed agreement and cash payout.','checkbox']])
+ }
+ if(a.finance)add('Pending settlement',async()=>{
+ const {review}=await call('pending',{target});if(!review){show('Settlement review',el('p','No pending request.'));return}
+ const buttons=controls();for(const choice of ['confirm','reject'])if(a.cash&&review['can_'+choice])buttons.append(button(pretty(choice),()=>form(pretty(choice)+' settlement',r,'decide',[['evidence','Full receipt number'],reason],{quote:review.approval_id,choice})));
+ const {approval_id,...summary}=review;show('Settlement review',details(summary),buttons)
+ });
+ if(a.finance)add('Settlement history',async()=>{
+ const x=await call('settlements',{target});show('Settlement history',x.rows.length?table(x.rows,'settlement_date settlement_amount status',q=>button('View',()=>{
+ const settle=button('Record cash settlement',()=>form('Record cash settlement',r,'settle',[amount,evidence,reason,['acknowledged','Borrower agreed and I received the exact cash amount.','checkbox']],{quote:q.id}));
+ show('Settlement',details(q),a.cash&&q.status==='quoted'?settle:el('p',''))
+ })) : el('p','No quotes recorded.'))});
+ if(['active','defaulted'].includes(r.status)){
+ if(a.cash&&a.cashier)act('Record repayment','repay',[amount,evidence,['acknowledged','I received this cash payment.','checkbox']]);
+ if(a.cash&&a.finance)act('Quote early settlement','quote')
+ }}
+ show(title,...children)
+}
+async function start(){
+ access=await call('access');
+ $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'All branches':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
+ for(const [k,[title]] of Object.entries(views)){
+ if(k==='contracts'&&!access.wide)continue;
+ if(!access.lender&&!['loans','overdue','reports'].includes(k))continue;
+ const b=button(title,()=>{view=k;page=0;query=filter=serverQuery='';return load()});b.dataset.view=k;$('nav').append(b)
+ }
+ await load()
+}
+$('#reload').onclick=()=>{if(access)load().catch(message);else location.reload()};
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+start().catch(message)

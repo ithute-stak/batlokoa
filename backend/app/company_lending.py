@@ -1,0 +1,436 @@
+"""Staff-only LoanHub facade. No arbitrary URLs, forwarded credentials or tenant hints."""
+import json
+import re
+import secrets
+from contextlib import nullcontext
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from .loanhub_staff_verifier import StaffVerificationTemporary, StaffVerificationUnavailable
+from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config
+
+router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
+UI = Path(__file__).with_name("lending_ui")
+MANAGERS = {"COMPANY_OWNER", "COMPANY_ADMIN", "COMPANY_OWNER_COPY"}
+VOTERS = MANAGERS | {"BRANCH_MANAGER"}
+ANALYSTS = VOTERS | {"CREDIT_ANALYST"}
+LENDERS = ANALYSTS | {"LOAN_OFFICER"}
+FINANCE = MANAGERS | {"FINANCE_OFFICER","TREASURY_OFFICER"}
+CASHIERS = FINANCE | {"BRANCH_MANAGER","COLLECTIONS_OFFICER"}
+MODES = {"read", "origination", "cash", "full"}
+FIELDS = {
+    "clients": "id account_reference full_name status",
+    "products": "id name min_amount max_amount min_term_months max_term_months interest_method interest_rate_percent processing_fee is_active",
+    "applications": "id application_reference status borrower_name account_reference product_name requested_amount approved_amount term_count purpose installment_due_dates kyc_status contract_status loan_reference channel application_type credit_committee_required created_at",
+    "cases": "id case_reference application_reference status borrower_name requested_amount term_count required_votes maker_checker_required final_decision",
+    "loans": "id loan_reference folio_number principal_amount total_repayable amount_paid balance status is_overdue first_payment_due maturity_date disbursed_at repayment_period installment_amount",
+    "contracts": "id contract_number status version created_at",
+    "settlements": "id status settlement_date quote_expires_at original_balance settlement_amount unearned_interest_rebate",
+    "receipts": "payment_id receipt_number payment_purpose payment_method amount completed_at",
+}
+LIST = {"loans":"loans/", "clients":"company-clients", "products":"loan-products/",
+        "cases":"credit-committee/cases", "applications":"professional/direct-applications",
+        "contracts":"origination/contracts"}
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    target: UUID | None = None
+    product: UUID | None = None
+    quote: UUID | None = None
+    key: UUID | None = None
+    search: str = Field(default="", max_length=120)
+    page: StrictInt = Field(default=0, ge=0, le=10000)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)
+    dates: list[date] = Field(default_factory=list, max_length=120)
+    note: str = Field(default="", max_length=1000)
+    choice: str = Field(default="", max_length=30)
+    risk: str = Field(default="", max_length=10)
+    evidence: str = Field(default="", max_length=120)
+    confirm: str = Field(default="", max_length=150)
+    acknowledged: bool = Field(default=False, strict=True)
+    expected_balance: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
+    period: date | None = None
+    name: str = Field(default="", max_length=150)
+    min_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    max_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    min_term_months: int | None = Field(default=None, ge=1, le=120)
+    max_term_months: int | None = Field(default=None, ge=1, le=120)
+    processing_fee: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    interest_rate_percent: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=3)
+
+
+class Denied(Exception):
+    def __init__(self, status):
+        self.status = status
+
+
+def require(ok, status=422):
+    if not ok:
+        raise Denied(status)
+
+
+def pick(row, keys):
+    return {key: row.get(key) for key in keys.split()}
+
+
+def compact(row, kind):
+    return pick(row, FIELDS[kind])
+
+
+def canonical(value):
+    return str(UUID(str(value)))
+
+
+def safe_json(value):
+    return json.loads(json.dumps(value, default=str, allow_nan=False))
+
+
+class Desk:
+    def __init__(self, client, cfg, employee, record, mode):
+        self.client, self.actor, self.mode = client, employee, mode
+        self.company = str(employee.company_id)
+        self.role = employee.role
+        self.wide = employee.company_wide_scope
+        require(employee.active and self.role in (LENDERS | CASHIERS) and
+                employee.company_id == cfg.verifier._company_id and
+                (self.role in MANAGERS if self.wide else len(employee.branch_ids) == 1), 403)
+        self.root = cfg.loanhub_origin.rstrip("/") + "/api/v1/"
+        self.headers = {"Authorization":"Bearer " + record.access_token,
+                        "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
+
+    def call(self, path, method="GET", body=None, params=None, pdf=False):
+        response = self.client.request(method, self.root + path, headers=self.headers, json=body,
+                                       params=params, follow_redirects=False, timeout=25)
+        if response.status_code in (400, 401, 403, 404, 409, 422, 429):
+            raise Denied(response.status_code)
+        require(response.status_code in (200, 201) and len(response.content) <= 24_000_000, 502)
+        mime = response.headers.get("content-type", "").split(";")[0].lower()
+        if pdf:
+            require(mime == "application/pdf" and response.content.startswith(b"%PDF-"), 502)
+            return Response(response.content, media_type=mime, headers={
+                **NO_STORE, "Content-Disposition":'attachment; filename="Batlokoa-document.pdf"',
+                "X-Content-Type-Options":"nosniff"})
+        require(mime == "application/json", 502)
+        return json.loads(response.content, parse_float=Decimal)
+
+    def scope(self, row, kind, target=None):
+        require(canonical(row["company_id"]) == self.company, 403)
+        if target:
+            require(canonical(row["id"]) == str(target), 403)
+        if kind == "contracts":
+            require(self.wide, 403)
+        elif kind != "products" and not self.wide:
+            require(row.get("branch_id") and UUID(row["branch_id"]) in self.actor.branch_ids, 403)
+        return row
+
+    def one(self, kind, target):
+        require(target)
+        path = LIST[kind].rstrip("/") + "/" + str(target)
+        return self.scope(self.call(path), kind, target)
+
+    def facility(self, row):
+        self.scope(row, "loans")
+        item = compact(row, "loans")
+        item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
+            for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
+        return item
+
+    def listing(self, op, q):
+        params = {}
+        if op == "clients":
+            params = {"limit":100}
+            if q.search:
+                params["search"] = q.search
+            if not self.wide:
+                params["branch_id"] = str(next(iter(self.actor.branch_ids)))
+        if op in ("loans", "products"):
+            params = {"skip":q.page * 100, "limit":100}
+        if op == "contracts":
+            require(self.wide, 403)
+        rows = self.call(LIST[op], params=params)
+        require(isinstance(rows, list), 502)
+        results = []
+        seen = set()
+        for row in rows:
+            self.scope(row, op)
+            uid = canonical(row["id"])
+            require(uid not in seen, 502)
+            seen.add(uid)
+            results.append(self.facility(row) if op=="loans" else compact(row,op))
+        cap = {"clients":100, "applications":500, "contracts":500, "cases":250}.get(op, 100)
+        return {"rows":results, "at_limit":len(results) >= cap}
+
+    def run(self, op, q):
+        can_write = self.mode in ("origination", "full")
+        cash = self.mode in ("cash", "full")
+        if op == "access":
+            return {"role":self.role, "wide":self.wide, "write":can_write, "cash":cash,
+                    "analyst":self.role in ANALYSTS, "voter":self.role in VOTERS,
+                    "finance":self.role in FINANCE, "cashier":self.role in CASHIERS, "lender":self.role in LENDERS,
+                    "configure":self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}}
+        if self.role not in LENDERS:
+            require(op in {"loans","reference","loan-information","repayment-schedule","payment-history",
+                           "receipts","receipt-pdf","preview","repay","statement","payments",
+                           "integrity","disburse","settle","settlements","quote","pending","decide"},403)
+        if op in ("new-product","activate","deactivate"):
+            require(can_write and self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}, 403)
+            if op == "new-product":
+                require(len(q.name)>=2 and q.min_amount and q.max_amount and q.min_amount<=q.max_amount
+                        and q.min_term_months and q.max_term_months and q.min_term_months<=q.max_term_months
+                        and q.processing_fee is not None and q.interest_rate_percent is not None
+                        and q.choice in ("micro_loan","simple_interest","flat_rate","compound_interest",
+                                         "reducing_balance","daily_accrual_reducing"))
+                body = pick(q.model_dump(mode="json"), "name min_amount max_amount min_term_months max_term_months processing_fee interest_rate_percent")
+                result = self.call("loan-products/","POST", dict(body,interest_method=q.choice,is_active=False))
+            else:
+                product = self.one("products", q.target)
+                require(q.confirm == product["name"],409)
+                result = self.call(f"loan-products/{q.target}/{op}", "PATCH")
+            return compact(self.scope(result,"products",q.target),"products")
+        if op=="reference":
+            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",q.search))
+            loan=self.call("loans/by-reference/"+q.search)
+            require(loan["loan_reference"].upper()==q.search.upper(),403)
+            return self.facility(loan)
+        if op=="client-loans":
+            client=self.one("clients",q.target)
+            borrower=canonical(client["borrower_id"])
+            loans=self.call("loans/",params={"borrower_id":borrower,"limit":500})
+            require(len(loans)<500 and all(canonical(row["borrower_id"])==borrower for row in loans),502)
+            return {"rows":[self.facility(row) for row in loans]}
+        if op in LIST:
+            return self.listing(op, q)
+        if op in ("statement", "payments"):
+            require(q.period and q.period.year >= 2000)
+            if op == "payments":
+                return self.call("loans/reports/monthly-payments.pdf",
+                                 params={"month":q.period.strftime("%Y-%m")}, pdf=True)
+            require(q.choice in ("weekly","monthly"))
+            return self.call("loans/reports/loan-cash-statement.pdf",
+                             params={"period":q.choice,"start":q.period.isoformat()}, pdf=True)
+        require(q.target)
+        uid = str(q.target)
+        if op == "contract-pdf":
+            require(self.wide, 403)
+            return self.call(f"origination/contracts/{uid}/pdf", pdf=True)
+        if op == "create":
+            require(can_write, 403)
+            client = self.one("clients", q.target)
+            require(client["status"] == "active" and client["branch_id"] and q.confirm == client["account_reference"])
+            product = self.one("products", q.product)
+            require(product["is_active"] is True and q.amount and len(q.note) >= 3)
+            require(Decimal(product["min_amount"]) <= q.amount <= Decimal(product["max_amount"]))
+            require(product["min_term_months"] <= len(q.dates) <= product["max_term_months"])
+            require(q.dates == sorted(set(q.dates)) and q.dates[0] > datetime.now(ZoneInfo("Africa/Maseru")).date())
+            row = self.call("origination/applications", "POST", dict(
+                borrower_id=canonical(client["borrower_id"]), branch_id=canonical(client["branch_id"]),
+                product_id=str(q.product), requested_amount=str(q.amount), purpose=q.note,
+                term_count=len(q.dates), installment_due_dates=[d.isoformat() for d in q.dates]))
+            return compact(self.scope(row, "applications"), "applications")
+        if op in ("workspace","submit","review","intake","approve","reject"):
+            app = self.one("applications", q.target)
+            if op == "workspace":
+                data = self.call(f"origination/applications/{uid}/workspace")
+                row = self.scope(data["application"], "applications", q.target)
+                return {**compact(row, "applications"),
+                        **pick(data["duplicate_check"], "has_open_application has_active_loan")}
+            require(can_write, 403)
+            require(q.confirm == app["application_reference"] and not app.get("loan_id"), 409)
+            if op == "submit":
+                require(app["channel"] == "credit_origination" and app["status"] == "draft", 409)
+                result = self.call(f"origination/applications/{uid}/submit","POST")
+            else:
+                require(app["status"] in ("submitted","under_review"), 409)
+                if op == "intake":
+                    require(self.role in ANALYSTS, 403)
+                    case = self.call(f"credit-committee/intake/{uid}", "POST")
+                    return compact(self.scope(case, "cases"), "cases")
+                require(len(q.note) >= 3)
+                if op != "review":
+                    require(self.role in VOTERS, 403)
+                body = {"notes":q.note} if op == "review" else {"reason":q.note}
+                if op == "approve":
+                    require(q.amount and q.amount <= Decimal(app["requested_amount"]) and app["product_id"]
+                            and app["application_type"] == "new_loan" and app["installment_due_dates"])
+                    body = dict(approved_amount=str(q.amount), product_id=app["product_id"],
+                                installment_due_dates=app["installment_due_dates"], decision_notes=q.note)
+                result = self.call(f"professional/direct-applications/{uid}/{op}", "POST", body)
+                if op == "approve":
+                    result = result["application"]
+            return compact(self.scope(result, "applications", q.target), "applications")
+        if op in ("memo","assessment","vote","finalize"):
+            case = self.one("cases", q.target)
+            path = f"credit-committee/cases/{uid}/"
+            if op == "memo":
+                return self.call(path+"credit-memo.pdf", pdf=True)
+            require(can_write and self.role in ANALYSTS, 403)
+            require(q.confirm == case["case_reference"] and len(q.note) >= 10)
+            if op == "assessment":
+                require(q.risk in ("low","medium","high","critical") and q.choice in ("approve","refer","reject"))
+                result = self.call(path+op,"POST",dict(risk_grade=q.risk,recommendation=q.choice,rationale=q.note))
+                return pick(result,"risk_grade recommendation")
+            require(self.role in VOTERS, 403)
+            if op == "vote":
+                require(q.choice in ("approve","reject","abstain"))
+                result = self.call(path+op,"PUT",dict(decision=q.choice, rationale=q.note))["case"]
+            else:
+                result = self.call(path+op,"POST",{"reason":q.note})
+            return compact(self.scope(result,"cases",q.target),"cases")
+        return self.loan_action(op, q, uid, can_write, cash)
+
+    def loan_action(self, op, q, uid, can_write, cash):
+        loan = self.one("loans", q.target)
+        path = f"loans/{uid}/"
+        ref = loan["loan_reference"]
+        if op in ("loan-information","payment-history","repayment-schedule"):
+            return self.call(path+"documents/"+op+".pdf", pdf=True)
+        if op == "receipt-pdf":
+            require(q.quote)
+            return self.call(path+f"payment-slips/by-payment/{q.quote}.pdf", pdf=True)
+        if op == "reschedule":
+            require(can_write, 403)
+            require(q.quote and q.period and len(q.note)>=3 and q.confirm==ref)
+            require(any(str(q.quote)==i["id"] and not i.get("is_superseded") and
+                        not i.get("superseded_by_cycle_id") for i in loan["installments"]),409)
+            result = self.call(path+f"installments/{q.quote}/due-date","PATCH",
+                               dict(new_due_date=q.period.isoformat(), agreement_note=q.note))
+            return compact(self.scope(result,"loans",q.target),"loans")
+        if op in ("pending","decide"):
+            require(self.role in FINANCE,403)
+            review = self.call(path+"early-settlements/review")
+            if op=="pending":
+                return {"review":review}
+            require(cash and review and q.confirm==ref and q.choice in ("confirm","reject"),403)
+            require(review["approval_id"]==str(q.quote) and review["can_"+q.choice] is True,409)
+            require(3<=len(q.note)<=500 and len(q.evidence)>=3)
+            result=self.call(path+f"early-settlements/review/{q.quote}", "POST",
+                             dict(approve=q.choice=="confirm",reason=q.note,receipt=q.evidence))
+            return pick(result,"status")
+        if op == "receipts":
+            rows = self.call(path+"payment-slips")
+            return {"rows":[compact(row,"receipts") for row in rows]}
+        if op == "integrity":
+            report = self.call(path+"disbursement-integrity")
+            require(report["loan_id"] == uid, 403)
+            return pick(report,"passed drift")
+        if op == "contract":
+            require(can_write and self.role in VOTERS | {"LOAN_OFFICER"}, 403)
+            require(q.confirm == ref and loan["status"] == "approved", 409)
+            row = self.call(f"origination/loans/{uid}/contract","POST",{})
+            require(row["company_id"] == self.company and row["loan_id"] == uid, 403)
+            return compact(row,"contracts")
+        if op == "settlements":
+            require(self.role in FINANCE, 403)
+            rows = self.call(path+"early-settlements")
+            require(all(x["loan_id"] == uid and x["company_id"] == self.company for x in rows), 403)
+            return {"rows":[compact(x,"settlements") for x in rows]}
+        require(op in ("preview","repay","quote","settle","disburse"),404)
+        require(self.role in CASHIERS, 403)
+        if op=="repay":
+            require(cash,403)
+        if op in ("preview","repay"):
+            require(q.amount)
+            body = dict(loan_reference=ref, amount_tendered=str(q.amount), payment_method="cash",
+                        overpayment_action="give_change")
+            preview = self.call("loans/repayments/preview","POST",body)
+            require(preview["loan_id"] == uid and preview["loan_reference"] == ref, 403)
+            if op == "preview":
+                return pick(preview,"amount_tendered amount_applied change_amount loan_balance_before loan_balance_after early_settlement_required")
+            require(preview["early_settlement_required"] is False and q.expected_balance ==
+                    Decimal(preview["loan_balance_after"]) and Decimal(preview["change_amount"]) == 0, 409)
+        require(cash, 403)
+        require(q.confirm == ref, 409)
+        if op == "quote":
+            require(self.role in FINANCE, 403)
+            quote = self.call(path+"early-settlements/quote","POST",
+                              {"settlement_date":datetime.now(ZoneInfo("Africa/Maseru")).date().isoformat()})
+            require(quote["loan_id"] == uid and quote["company_id"] == self.company, 403)
+            return compact(quote,"settlements")
+        require(q.key and q.acknowledged and len(q.evidence) >= 3 and q.amount)
+        common = dict(payment_method="cash", proof_reference=q.evidence, idempotency_key="bfs-"+str(q.key))
+        if op == "repay":
+            result = self.call("loans/repayments","POST",{**body, **common})
+        elif op == "disburse":
+            require(self.role in FINANCE, 403)
+            require(loan["status"] == "approved" and not loan.get("disbursed_at") and
+                    not loan.get("is_top_up") and q.amount == Decimal(loan["principal_amount"]), 409)
+            report = self.call(path+"disbursement-integrity")
+            require(report["loan_id"] == uid and report["passed"] is True and not report.get("drift"), 409)
+            result = self.call(path+"disburse","POST",common)
+        elif op == "settle":
+            require(self.role in FINANCE, 403)
+            require(q.quote and len(q.note) >= 3)
+            quotes = self.call(path+"early-settlements")
+            require(any(row["id"] == str(q.quote) and row["company_id"] == self.company
+                        and row["loan_id"] == uid and Decimal(row["settlement_amount"]) == q.amount
+                        for row in quotes), 409)
+            result = self.call(path+f"early-settlements/{q.quote}/pay", "POST",
+                      dict(payment_method="cash", borrower_acknowledged=True,
+                           cash_received_confirmed=True, cash_received_amount=str(q.amount),
+                           cash_evidence_reference=q.evidence, agreement_note=q.note,
+                           idempotency_key=common["idempotency_key"]))
+            if result.get("approval_id"):
+                return {"status":"pending_review"}
+            result = result["payment"]
+        else:
+            raise Denied(404)
+        require(result.get("status") and result.get("payment_id"), 502)
+        return pick(result,"status receipt_number provider_reference")
+
+
+@router.get("/{asset}")
+def screen(asset: str, request: Request):
+    if asset not in ("index.html", "app.css", "app.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
+        return Response(status_code=404)
+    return FileResponse(UI / asset, headers={**NO_STORE, "X-Content-Type-Options":"nosniff",
+        "Content-Security-Policy":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"})
+
+
+@router.post("/{op}")
+def command(op: str, request: Request, q: Command):
+    mode = getattr(request.app.state,"lending_mode","")
+    cfg = _config(request)
+    try:
+        require(mode in MODES and cfg and not cfg.verifier._allow_unverified_company_owner, 503)
+        require(request.headers.get("origin") == cfg.public_origin.rstrip("/") and
+                request.headers.get("sec-fetch-site") == "same-origin" and not request.query_params
+                and not any(k in request.headers for k in ("authorization","x-company-id","x-active-role","x-branch-id")),403)
+        cookie = request.cookies.get(COOKIE,"")
+        record = cfg.store.resolve(cookie)
+        require(record,401)
+        csrf = request.headers.get("x-csrf-token","")
+        require(csrf and csrf.isascii() and request.cookies.get(CSRF_COOKIE) == csrf
+                and secrets.compare_digest(csrf,record.csrf_token),403)
+        employee = cfg.verifier.verify(record.access_token)
+        # Attendance staff-context checks membership, but does not assert verified identity.
+        if cfg.verifier._use_staff_context:
+            from .loanhub_staff_verifier import LoanHubStaffVerifier
+            verified = LoanHubStaffVerifier(origin=cfg.loanhub_origin,
+                public_key=cfg.verifier._public_key, batlokoa_company_id=cfg.verifier._company_id,
+                client=cfg.verifier._client, company_lending=True).verify(record.access_token)
+            require(verified.user_id==employee.user_id and verified.role==employee.role and
+                    verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
+        with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
+            result = Desk(client,cfg,employee,record,mode).run(op,q)
+        if isinstance(result,Response):
+            return result
+        return JSONResponse(safe_json(result), headers=NO_STORE)
+    except StaffVerificationTemporary:
+        status = 503
+    except StaffVerificationUnavailable:
+        cfg.store.revoke(cookie)
+        status = 401
+    except Denied as exc:
+        status = exc.status
+    except (httpx.HTTPError,KeyError,TypeError,ValueError,ArithmeticError,AttributeError):
+        status = 502
+    return JSONResponse({"code":"LENDING_REQUEST_FAILED"},status_code=status,headers=NO_STORE)
