@@ -10,7 +10,7 @@ const views={
  contracts:['Contracts','contract_number version status'], reports:['Reports','']
 };
 const amounts=new Set('amount balance total_repayable amount_paid principal_amount requested_amount approved_amount min_amount max_amount installment_amount processing_fee total_due paid_amount settlement_amount unearned_interest_rebate original_balance loan_balance_before loan_balance_after amount_applied amount_tendered change_amount'.split(' '));
-const money=v=>'M '+Number(v).toLocaleString('en-ZA',{minimumFractionDigits:2,maximumFractionDigits:2});
+const money=v=>'M '+Number(v).toLocaleString('en-LS',{minimumFractionDigits:2,maximumFractionDigits:2});
 const pretty=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 const value=(k,v)=>v==null?'—':amounts.has(k)?money(v):typeof v==='boolean'?(v?'Yes':'No'):Array.isArray(v)?v.join(', '):k==='status'?pretty(v):String(v);
 function el(tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;e.className=cls;return e}
@@ -51,10 +51,10 @@ function table(data,fields,action){
  const keys=fields.split(' ');for(const k of keys)h.append(el('th',pretty(k)));if(action)h.append(el('th','Actions'));
  for(const row of data){
  const tr=body.insertRow();
- for(const k of keys){const cell=tr.insertCell();let v=value(k,row[k]);
+ for(const k of keys){const cell=tr.insertCell();cell.dataset.label=pretty(k);let v=value(k,row[k]);
  if(k==='status'){if(row.is_overdue)v+=' · Overdue';cell.append(el('span',v,'badge '+(row.is_overdue||v==='Overdue'?'late':['Active','Paid','Approved','Completed'].includes(v)?'good':'')))}
  else cell.textContent=v}
- if(action)tr.insertCell().append(action(row))
+ if(action){const cell=tr.insertCell();cell.className='action';cell.append(action(row))}
  }wrap.append(t);return wrap
 }
 function show(title,...children){
@@ -86,7 +86,7 @@ async function load(){
  if(view==='reports'){reports();return}
  const data=await call(view==='overdue'?'loans':view,{page,search:serverQuery});if(gen!==generation)return;
  rows=data.rows.filter(r=>view!=='overdue'||r.is_overdue);
- const search=el('input');search.type='search';search.placeholder=view==='clients'?'Name or account reference':'Filter loaded records';search.value=view==='clients'?serverQuery:query;search.ariaLabel=search.placeholder;
+ const search=el('input');search.type='search';search.placeholder=view==='clients'?'Name or account reference':'Filter records';search.value=view==='clients'?serverQuery:query;search.ariaLabel=search.placeholder;
  const tool=$('#toolbar');tool.append(search);
  if(view==='clients'){
  const find=()=>{serverQuery=search.value.trim();return load()};
@@ -96,6 +96,10 @@ async function load(){
   ['name','Product name'],select('choice','Calculation method',['micro_loan','simple_interest','flat_rate','compound_interest','reducing_balance','daily_accrual_reducing']),
   ['min_amount','Minimum amount','number'],['max_amount','Maximum amount','number'],['min_term_months','Minimum months','number'],['max_term_months','Maximum months','number'],
   ['interest_rate_percent','Interest rate (%)','number'],['processing_fee','Processing fee (LSL)','number']]),'primary'));
+ if(view==='loans')tool.append(button('Find exact reference',async()=>{
+ const reference=search.value.trim();if(!reference)throw Error('Enter a full loan reference.');
+ const result=await call('reference',{search:reference});await openRow(result,true)
+ }));
  const states=[...new Set(rows.map(r=>r.status).filter(Boolean))];
  if(states.length){const select=el('select');select.ariaLabel='Filter status';select.add(new Option('All statuses',''));for(const s of states)select.add(new Option(pretty(s),s));select.value=states.includes(filter)?filter:'';filter=select.value;select.onchange=()=>{filter=select.value;draw()};tool.append(select)}else filter='';
  const pages=['loans','overdue','products'].includes(view);
@@ -148,12 +152,17 @@ function form(title,row,op,fields,extra={}){
 const amount=['amount','Amount (LSL)','number'],reason=['note','Reason or review notes','textarea'];
 const evidence=['evidence','Cash evidence reference'];
 const select=(k,title,values)=>[k,title,'select',values.map(x=>[x,pretty(x)])];
-async function openRow(r){
+async function openRow(r,fromClient=false){
+ const view=fromClient?'loans':document.querySelector('nav .active').dataset.view;
  const a=access, target=r.id, actions=controls(), children=[details(r),actions];
  const add=(name,f)=>actions.append(button(name,f));
  const doc=(op,name)=>add(name,()=>call(op,{target},true));
  const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
  let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
+ if(view==='clients')add('Client loans',async()=>{
+ const data=await call('client-loans',{target});
+ show('Loans · '+r.full_name,data.rows.length?table(data.rows,views.loans[1],loan=>button('Open',()=>openRow(loan,true))):el('p','No loans on this account.'))
+ });
  if(view==='clients'&&a.write&&r.status==='active')add('New application',async()=>{
  const products=(await call('products')).rows.filter(p=>p.is_active);
  if(!products.length)throw Error('No active products available.');
@@ -202,7 +211,7 @@ async function openRow(r){
 }
 async function start(){
  access=await call('access');
- $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'Company':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
+ $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'All branches':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
  for(const [k,[title]] of Object.entries(views)){
  if(k==='contracts'&&!access.wide)continue;
  if(!access.lender&&!['loans','overdue','reports'].includes(k))continue;

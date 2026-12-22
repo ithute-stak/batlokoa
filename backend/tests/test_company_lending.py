@@ -147,3 +147,50 @@ def test_documents_and_permissions(desk):
     desk.role="CREDIT_ANALYST"
     assert desk.client.post(BASE+"contracts",json={}).status_code==403
     assert desk.client.post(BASE+"loans",json={"tenant_id":str(uuid4())}).status_code==422
+
+
+def test_reference_and_account_history_match_borrower(desk):
+    desk.loan["borrower_id"]=desk.person["borrower_id"]
+    desk.handlers["GET","loans/by-reference/TEST-0001"]=desk.loan
+    assert desk.client.post(BASE+"reference",json={"search":"TEST-0001"}).json()["balance"]=="125.56"
+    assert desk.client.post(BASE+"reference",json={"search":"../auth/me"}).status_code==422
+    command={"target":desk.person["id"]}
+    assert desk.client.post(BASE+"client-loans",json=command).json()["rows"][0]["id"]==desk.loan["id"]
+    desk.loan["borrower_id"]=str(uuid4())
+    assert desk.client.post(BASE+"client-loans",json=command).status_code==502
+
+
+def test_committee_records_vote_without_override(desk):
+    uid=str(uuid4())
+    case=dict(**desk.scope,id=uid,case_reference="C-12",status="voting")
+    desk.handlers["GET","credit-committee/cases/"+uid]=case
+    desk.handlers["PUT","credit-committee/cases/"+uid+"/vote"]={"case":case}
+    body=dict(target=uid,choice="abstain",note="No involvement in review",confirm="C-12")
+    desk.role="LOAN_OFFICER"
+    assert desk.client.post(BASE+"vote",json=body).status_code==403
+    desk.role="COMPANY_OWNER"
+    assert desk.client.post(BASE+"vote",json=body|{"override_reason":"x"}).status_code==422
+    assert desk.client.post(BASE+"vote",json=body).status_code==200
+    assert desk.seen[-1][2]==dict(decision="abstain",rationale=body["note"])
+
+
+def test_pending_settlement_requires_returned_rights(desk):
+    uid=desk.loan["id"]
+    approval=str(uuid4())
+    path="loans/"+uid+"/early-settlements/review"
+    desk.handlers["GET",path]=dict(approval_id=approval,can_confirm=False,can_reject=True)
+    command=dict(target=uid,quote=approval,confirm="TEST-0001",choice="confirm",
+                 evidence="receipt-123",note="Reviewed evidence")
+    assert desk.client.post(BASE+"decide",json=command).status_code==409
+    assert all(method=="GET" for method,_,_ in desk.seen)
+    desk.handlers["POST",path+"/"+approval]={"status":"rejected"}
+    assert desk.client.post(BASE+"decide",json=command|{"choice":"reject"}).json()["status"]=="rejected"
+
+
+def test_finance_branch_limits(desk):
+    desk.role="FINANCE_OFFICER"
+    assert desk.client.post(BASE+"loans",json={}).status_code==200
+    for op in ("clients","approve","cases","new-product"):
+        assert desk.client.post(BASE+op,json={}).status_code==403
+    desk.loan["branch_id"]=str(uuid4())
+    assert desk.client.post(BASE+"integrity",json={"target":desk.loan["id"]}).status_code==403

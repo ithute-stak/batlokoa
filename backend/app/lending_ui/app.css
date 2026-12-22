@@ -30,3 +30,12 @@ dt,dd{border-bottom:1px solid var(--rule);padding:8px 0;overflow-wrap:anywhere;m
 dd{font-weight:600}label{display:grid;gap:5px;font-weight:600;margin:14px 0}label>*{width:100%}label:has(input[type=checkbox]){display:flex;align-items:center;gap:10px}input[type=checkbox]{width:20px}
 .actions{margin-top:18px}article p{color:var(--muted);padding:12px 0}button:focus-visible,a:focus-visible{outline:3px solid #418dfe}
 @media(max-width:850px){body{display:block}aside{padding:14px;gap:14px}nav{display:flex;overflow:auto}aside a{position:absolute;right:10px;top:16px;font-size:13px}.panel,dialog{padding:14px}#metrics{grid-template-columns:1fr 1fr;gap:9px;margin:16px 0}.metric{padding:13px}.metric b{font-size:18px}th,td{padding:12px 7px}#toolbar>*{flex:auto}}
+.badge{white-space:nowrap}td{overflow-wrap:normal}td:first-child{min-width:120px;overflow-wrap:anywhere}
+@media(max-width:670px){
+ table,tbody,tr,td{display:block;width:100%;max-width:none}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ tr{border:1px solid var(--rule);border-radius:12px;padding:10px 13px;margin-bottom:12px}
+ td{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:right;padding:7px 0;overflow-wrap:anywhere}
+ td:before{content:attr(data-label);font-size:12px;color:var(--muted);font-weight:600;text-align:left;min-width:90px}
+ td.action:before{display:none}td.action>button{width:100%}td:last-child{border-bottom:none}
+ #toolbar input{flex-basis:100%}#toolbar button{font-size:13px}#toolbar select{flex:1;max-width:100%}.badge{white-space:normal}
+}

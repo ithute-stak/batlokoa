@@ -1,5 +1,6 @@
 """Staff-only LoanHub facade. No arbitrary URLs, forwarded credentials or tenant hints."""
 import json
+import re
 import secrets
 from contextlib import nullcontext
 from datetime import date, datetime
@@ -136,6 +137,13 @@ class Desk:
         path = LIST[kind].rstrip("/") + "/" + str(target)
         return self.scope(self.call(path), kind, target)
 
+    def facility(self, row):
+        self.scope(row, "loans")
+        item = compact(row, "loans")
+        item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
+            for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
+        return item
+
     def listing(self, op, q):
         params = {}
         if op == "clients":
@@ -157,11 +165,7 @@ class Desk:
             uid = canonical(row["id"])
             require(uid not in seen, 502)
             seen.add(uid)
-            item = compact(row, op)
-            if op == "loans":
-                item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
-                    for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
-            results.append(item)
+            results.append(self.facility(row) if op=="loans" else compact(row,op))
         cap = {"clients":100, "applications":500, "contracts":500, "cases":250}.get(op, 100)
         return {"rows":results, "at_limit":len(results) >= cap}
 
@@ -174,7 +178,7 @@ class Desk:
                     "finance":self.role in FINANCE, "cashier":self.role in CASHIERS, "lender":self.role in LENDERS,
                     "configure":self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}}
         if self.role not in LENDERS:
-            require(op in {"loans","loan-information","repayment-schedule","payment-history",
+            require(op in {"loans","reference","loan-information","repayment-schedule","payment-history",
                            "receipts","receipt-pdf","preview","repay","statement","payments",
                            "integrity","disburse","settle","settlements","quote","pending","decide"},403)
         if op in ("new-product","activate","deactivate"):
@@ -192,6 +196,17 @@ class Desk:
                 require(q.confirm == product["name"],409)
                 result = self.call(f"loan-products/{q.target}/{op}", "PATCH")
             return compact(self.scope(result,"products",q.target),"products")
+        if op=="reference":
+            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",q.search))
+            loan=self.call("loans/by-reference/"+q.search)
+            require(loan["loan_reference"].upper()==q.search.upper(),403)
+            return self.facility(loan)
+        if op=="client-loans":
+            client=self.one("clients",q.target)
+            borrower=canonical(client["borrower_id"])
+            loans=self.call("loans/",params={"borrower_id":borrower,"limit":500})
+            require(len(loans)<500 and all(canonical(row["borrower_id"])==borrower for row in loans),502)
+            return {"rows":[self.facility(row) for row in loans]}
         if op in LIST:
             return self.listing(op, q)
         if op in ("statement", "payments"):
@@ -396,6 +411,14 @@ def command(op: str, request: Request, q: Command):
         require(csrf and csrf.isascii() and request.cookies.get(CSRF_COOKIE) == csrf
                 and secrets.compare_digest(csrf,record.csrf_token),403)
         employee = cfg.verifier.verify(record.access_token)
+        # Attendance staff-context checks membership, but does not assert verified identity.
+        if cfg.verifier._use_staff_context:
+            from .loanhub_staff_verifier import LoanHubStaffVerifier
+            verified = LoanHubStaffVerifier(origin=cfg.loanhub_origin,
+                public_key=cfg.verifier._public_key, batlokoa_company_id=cfg.verifier._company_id,
+                client=cfg.verifier._client, company_lending=True).verify(record.access_token)
+            require(verified.user_id==employee.user_id and verified.role==employee.role and
+                    verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
             result = Desk(client,cfg,employee,record,mode).run(op,q)
         if isinstance(result,Response):

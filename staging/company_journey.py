@@ -20,6 +20,10 @@ if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("DATABASE_URL") != DSN
 from core.security import hash_password
 from database.models import Base
 from database.models.branch import CompanyBranch
+from database.models.client_loan_company import ClientCompanyLoan
+from database.models.repayment import RepaymentInstallment
+from database.models.enums import LoanStatus, InstallmentStatus
+from decimal import Decimal
 from database.models.borrower import Borrower
 from database.models.company import LoanCompany
 from database.models.company_staff import CompanyStaff
@@ -121,9 +125,32 @@ def run():
         assert call("applications")["rows"][0]["id"]==draft["id"]
         case=call("intake",**args)
         assert call("cases")["rows"][0]["id"]==case["id"]
+        assessment=call("assessment",target=case["id"],confirm=case["case_reference"],
+                        risk="medium",choice="refer",note="Test review requires independent assessment.")
+        assert assessment["recommendation"]=="refer"
         with SessionLocal() as db:
             row=db.query(DirectLoanApplication).one()
             assert row.branch_id==branch and row.loan_id is None and row.credit_committee_required
+            assert not db.query(ClientCompanyLoan).count()
+            # This separate existing facility does not approve or disburse the draft.
+            loan = ClientCompanyLoan(company_id=company,borrower_id=borrower,branch_id=branch,
+                loan_reference="TEST-LEDGER",folio_number="TEST-001",folio_company_code="TEST",
+                folio_group_code="PILOT",folio_sequence=1,principal_amount=100,total_repayable=100,
+                repayment_period=1,installment_amount=100,amount_paid=25,balance=75,status=LoanStatus.ACTIVE)
+            loan.installments.append(RepaymentInstallment(installment_number=1,due_date=date.today(),
+                principal_due=100,total_due=100,paid_amount=25,status=InstallmentStatus.PARTIALLY_PAID))
+            db.add(loan)
+            db.commit()
+        history=call("client-loans",target=person["id"])["rows"]
+        assert len(history)==1 and Decimal(history[0]["schedule"][0]["paid_amount"])==25
+        entry=call("reference",search="TEST-LEDGER")
+        assert entry["id"]==history[0]["id"] and Decimal(entry["balance"])==75
+        preview=call("preview",target=entry["id"],amount="25.50")
+        assert Decimal(preview["loan_balance_after"])==Decimal("49.50")
+        call("repay",403,target=entry["id"],amount="25.50")
+        print("PASS: assessment, existing loan, instalments, repayment preview and cash gate")
+        with SessionLocal() as db:
+            assert db.query(ClientCompanyLoan).one().balance==75
             db.query(CompanyStaff).update({"is_active":False})
             db.commit()
         call("applications",401)

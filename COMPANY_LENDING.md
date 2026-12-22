@@ -24,6 +24,7 @@ The following method and path pairs were checked against LoanHub's public OpenAP
 
 ```text
 GET loans/
+GET loans/by-reference/{loan_reference}
 GET loans/{loan_id}
 GET company-clients
 GET company-clients/{account_id}
