@@ -61,3 +61,10 @@ dd{font-weight:600}label{display:grid;gap:5px;font-weight:600;margin:14px 0}labe
 @media(max-width:1020px){.overview-grid{grid-template-columns:1fr}#metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){#toolbar select{flex:1 1 100%}.metric small{font-size:11px}.metric b{font-size:16px}.portfolio-summary{gap:8px}}
 .queue-link{margin:3px 6px 3px 0;padding:7px 10px;font-size:13px}
+
+/* Flutter supplies the single staff navigation and account controls. */
+body.integrated{display:block;--blue:#991524;background:#f5f6f9}
+body.integrated>aside{display:none}
+.integrated main{width:100%;min-width:0;margin:0 auto}
+.integrated h1{color:#851321}
+.integrated header{flex-wrap:wrap}

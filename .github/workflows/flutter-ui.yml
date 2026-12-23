@@ -253,7 +253,8 @@ jobs:
       - name: Exercise company lending with synthetic records
         run: |
           python -m pip install -r backend/requirements-dev.txt
-          python -m scripts.check_lending_web
+          flutter build web --release --no-web-resources-cdn --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true --output build/company
+          CHECK_FLUTTER_STAFF=1 python -m scripts.check_lending_web
       - name: Verify same-origin browser geolocation and safe backend defaults
         run: |
           set -euo pipefail

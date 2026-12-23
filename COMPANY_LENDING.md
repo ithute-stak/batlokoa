@@ -1,6 +1,10 @@
 # Batlokoa company lending
 
-Build the employee Flutter entry point with `flutter build web --release --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true`. Route /api/ to the same-origin Batlokoa gateway including its HTML, CSS and JS assets. Keep the employee tab open for the existing staff tools. The lending workspace opens separately and uses the existing staff session. No access token goes to the web application.
+Build the employee Flutter entry point with `flutter build web --release --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true`. Route /api/ to the same-origin Batlokoa gateway including its HTML, CSS and JS assets. Select Loans in the Flutter staff workspace or open Loan management from Home or Clients. The lending panel uses the same HTTPS origin and employee session. Flutter controls desktop navigation and a compact mobile section picker. Leaving Loans or signing out removes the panel. Save work before changing sections.
+
+The existing lending screens run inside a Flutter HTML platform view. Only workspace.html allows same-origin framing. Other pages retain their existing frame restrictions. The host and panel exchange navigation keys on the frame element. They never exchange credentials, permissions or financial records. The gateway rechecks staff verification, company and branch access on every operation. An authenticated employee whose staff identity remains unverified will still see the verification requirement inside the panel.
+
+Deploy the gateway before the Flutter web build. Keep the web build's existing attendance flags. The embedded UI omits customer KYC actions, activation codes, disbursements and repayment entry. Keep the server in origination or read mode. This integration does not change standalone service permissions.
 
 ## Deployment controls
 

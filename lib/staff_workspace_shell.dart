@@ -32,6 +32,87 @@ class StaffWorkspaceShell extends StatefulWidget {
 
 class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsBindingObserver {
   int tab = 0;
+  static const _lendingTab = 4;
+  late final LendingPanel _lending = LendingPanel(() {
+    if (mounted && tab == _lendingTab) setState(() {});
+  });
+
+  void selectTab(int index) {
+    if (widget.busy || index == tab) return;
+    if (tab == _lendingTab) _lending.reset();
+    setState(() => tab = index);
+  }
+
+  void openLending() => selectTab(_lendingTab);
+
+  static const _sections = <String, (String, IconData)>{
+    'dashboard': ('Company dashboard', Icons.dashboard_outlined),
+    'loans': ('Loan portfolio', Icons.account_balance_wallet_outlined),
+    'overdue': ('Arrears', Icons.schedule_outlined),
+    'clients': ('Loan clients', Icons.people_outline),
+    'applications': ('Applications', Icons.assignment_outlined),
+    'cases': ('Credit committee', Icons.groups_outlined),
+    'products': ('Loan products', Icons.inventory_2_outlined),
+    'contracts': ('Contracts', Icons.description_outlined),
+    'reports': ('Reports', Icons.analytics_outlined),
+    'admin-branches': ('Branches', Icons.store_outlined),
+    'admin-staff': ('Staff directory', Icons.badge_outlined),
+    'admin-roles': ('Roles and permissions', Icons.admin_panel_settings_outlined),
+  };
+
+  Widget workspaceNavigation(bool wide, List<NavigationDestination> items) {
+    final pages = _lending.pages.where(_sections.containsKey);
+    if (!wide) {
+      if (tab != _lendingTab || pages.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: DropdownButton<String>(
+          isExpanded: true,
+          value: pages.contains(_lending.selected) ? _lending.selected : null,
+          hint: const Text('Loan management'),
+          items: [
+            for (final page in pages)
+              DropdownMenuItem(value: page, child: Text(_sections[page]!.$1)),
+          ],
+          onChanged: (page) {
+            if (page != null) _lending.navigate(page);
+          },
+        ),
+      );
+    }
+    return SizedBox(
+      width: 232,
+      child: Material(
+        color: Colors.white,
+        child: ListView(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+          children: [
+            for (final i in [0, 1, 2, 3, _lendingTab])
+              ListTile(
+                leading: items[i].icon,
+                title: Text(items[i].label),
+                selected: tab == i,
+                selectedColor: BatlokoaDesign.primaryDark,
+                selectedTileColor: const Color(0xFFFFEFF0),
+                onTap: () => selectTab(i),
+              ),
+            if (tab == _lendingTab)
+              for (final page in pages)
+                ListTile(
+                  dense: true,
+                  leading: Icon(_sections[page]!.$2, size: 19),
+                  title: Text(_sections[page]!.$1),
+                  selected: page == _lending.selected,
+                  selectedColor: BatlokoaDesign.primaryDark,
+                  selectedTileColor: const Color(0xFFFFF4F5),
+                  onTap: () => _lending.navigate(page),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // Separately released only after the monitoring API and employee notice
   // have been approved. A gateway implementation alone is not activation.
   static const _monitorReleased = bool.fromEnvironment('STAFF_MONITORING_ENABLED');
@@ -67,6 +148,8 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.gateway, widget.gateway) ||
         !identical(oldWidget.session, widget.session)) {
+      _lending.reset();
+      tab = 0;
       _monitor?.stop();
       _monitor = null;
       _lastReading = null;
@@ -95,11 +178,13 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
       _monitor?.stop();
       _lastReading = null;
     });
+    selectTab(0);
     await widget.onLogout();
   }
 
   @override
   void dispose() {
+    _lending.reset();
     _monitor?.stop();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -564,6 +649,9 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
         selectedIcon: Icon(Icons.badge_rounded), label: 'Team'),
       NavigationDestination(icon: Icon(Icons.person_outline),
         selectedIcon: Icon(Icons.person_rounded), label: 'Account'),
+      if (lendingAvailable)
+        NavigationDestination(icon: Icon(Icons.account_balance_outlined),
+          selectedIcon: Icon(Icons.account_balance), label: 'Loans'),
     ];
     return Scaffold(
       appBar: AppBar(
@@ -595,12 +683,13 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
           icon: const Icon(Icons.logout_outlined))],
       ),
       body: SafeArea(child: Row(children: [
-        if (wide) NavigationRail(selectedIndex: tab,
+        if (wide && lendingAvailable) workspaceNavigation(true, destinations),
+        if (wide && !lendingAvailable) NavigationRail(selectedIndex: tab,
           extended: availableWidth >= 1200,
           labelType: availableWidth >= 1200 ? NavigationRailLabelType.none : NavigationRailLabelType.all,
           selectedIconTheme: const IconThemeData(color: BatlokoaDesign.primaryDark),
           selectedLabelTextStyle: const TextStyle(color: BatlokoaDesign.primaryDark, fontWeight: FontWeight.w700),
-          onDestinationSelected: (index) => setState(() => tab = index),
+          onDestinationSelected: selectTab,
           destinations: const [
             NavigationRailDestination(icon: Icon(Icons.home_outlined),
               label: Text('Home')),
@@ -611,8 +700,14 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
             NavigationRailDestination(icon: Icon(Icons.person_outline),
               label: Text('Account')),
           ]),
-        Expanded(child: IndexedStack(index: tab,
-          children: [home(), clients(), team(), account()])),
+        Expanded(child: Column(children: [
+          if (!wide && lendingAvailable) workspaceNavigation(false, destinations),
+          Expanded(child: IndexedStack(index: tab, children: [
+            home(), clients(), team(), account(),
+            if (lendingAvailable)
+              tab == _lendingTab ? _lending.build() : const SizedBox.shrink(),
+          ])),
+        ])),
       ])),
       bottomNavigationBar: wide ? null : DecoratedBox(
         decoration: const BoxDecoration(
@@ -620,7 +715,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
         child: NavigationBar(key: const Key('staff-bottom-navigation'),
           height: BfsResponsive.navigationHeight(context),
           selectedIndex: tab,
-          onDestinationSelected: (index) => setState(() => tab = index),
+          onDestinationSelected: selectTab,
           destinations: destinations)),
     );
   }

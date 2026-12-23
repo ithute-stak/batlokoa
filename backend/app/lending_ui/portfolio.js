@@ -115,6 +115,7 @@ async function loadPortfolio(gen) {
     view = 'loans';
     $('h1').textContent = views.loans[0];
     for (const n of $('nav').children) n.classList.toggle('active',n.dataset.view===view);
+    syncMenu();
     branch.value=id;
     segment.value=bucket;
     status.value=state;
