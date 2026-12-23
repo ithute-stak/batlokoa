@@ -16,9 +16,18 @@ Configure the existing employee login, verified Batlokoa company, pinned LoanHub
 
 The attendance staff-context endpoint currently supports a narrower role list than LoanHub's membership endpoint. Dedicated finance, treasury and collections users need verified branch memberships on the membership path. Owner Copy cannot configure products. Branch staff cannot read the unfiltered company contract list. No committee overrides are exposed. Hosted testing must verify company membership, contract signing, prerequisites, payment reconciliation and error recovery before enabling cash operations.
 
+## Company dashboard and portfolio
+
+The staff workspace opens on the dashboard. Existing staff verification, session, tenant and branch checks apply on every page. No new environment variables or migrations are needed. Keep the deployment in `origination` or `read` mode to block cash actions.
+
+* The gateway reads `GET loans/`, `GET branches/` and, for company-wide managers only, `GET company-staff/` in batches of 100. Staff coverage counts active memberships with an active account. No staff contact information is returned. Missing directory data is labelled separately.
+* The branch selector, status chart, ageing buckets and upcoming instalments open filtered loans. The portfolio supports reference and folio search, risk and channel filters, sorting, drill-down and a CSV of all matching rows. Treat downloaded CSVs as confidential. Opening a row retrieves the current scoped schedule through `GET loans/{loan_id}`.
+* Outstanding sums balances on active and defaulted loans. Overdue exposure sums their positive balances flagged by LoanHub, not just the instalments in arrears. Age uses the oldest unpaid date, skipping paid, waived and superseded instalments. Unknown age means there is no qualifying past due date. Upcoming covers today through six days ahead in Lesotho.
+* Review queues summarise the authorised applications and credit committee endpoints and label capped results. They are hidden when a particular branch is selected. Portfolio totals are withheld on failed, duplicate or date-crossing loan pages. LoanHub uses offset pagination, so changes during refresh are possible. Refresh before reconciling against official reports.
+
 ## Validation and coverage
 
-Run `python -m pytest -q backend/tests/test_company_lending.py` and, with Playwright Chromium installed, `python -m scripts.check_lending_web`. Both use fixtures. These tests never issue credit or post payments against a live ledger. The browser displays totals only for filtered rows on the displayed page. LoanHub limits application and contract results to the latest 500 and cases to 250. The new application selector uses the first 100 products.
+Run `python -m pytest -q backend/tests/test_company_lending.py` and, with Playwright Chromium installed, `python -m scripts.check_lending_web`. Both use fixtures. These tests never issue credit or post payments against a live ledger. The dashboard and loan list calculate totals across all matching loan pages. Other list metrics describe the returned page. LoanHub limits application and contract results to the latest 500 and cases to 250. The new application selector uses the first 100 products.
 
 The following method and path pairs were checked against LoanHub's public OpenAPI document on 22 December 2026. They are relative to /api/v1/. This checks route availability only. LoanHub remains the authority for permissions, business rules and posting. Keep platform administration, unrelated tenants, external payment providers, exceptional overrides and destructive reversals outside this gateway.
 

@@ -193,6 +193,64 @@ class Desk:
             for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
         return item
 
+    def portfolio_page(self, page):
+        # Keep schedules and personal data out of the index. Fetch a fresh
+        # scoped loan only when staff open its detail dialog.
+        today = datetime.now(ZoneInfo("Africa/Maseru")).date()
+        loans = self.call("loans/", params={"skip": page * 100, "limit": 100})
+        require(isinstance(loans, list) and len(loans) <= 100, 502)
+        rows, seen = [], set()
+        for loan in loans:
+            self.scope(loan, "loans")
+            uid = canonical(loan["id"])
+            require(uid not in seen, 502)
+            seen.add(uid)
+            item = pick(loan, "loan_reference folio_number status maturity_date risk_level origination_channel")
+            require(isinstance(loan["is_overdue"], bool) and isinstance(item["status"], str), 502)
+            item.update(id=uid, branch_id=canonical(loan["branch_id"]) if loan.get("branch_id") else None)
+            for key in ("balance", "amount_paid", "principal_amount"):
+                amount = Decimal(str(loan[key]))
+                require(amount.is_finite() and abs(amount) < 10**13 and amount == amount.quantize(Decimal(".01")), 502)
+                item[key] = format(amount, ".2f")
+            live = loan["status"] in ("active", "defaulted") and Decimal(item["balance"]) > 0
+            oldest = upcoming = None
+            if live:
+                for entry in loan["installments"]:
+                    if (entry.get("is_superseded") or entry.get("superseded_by_cycle_id")
+                            or entry["status"] in ("waived", "paid")
+                            or Decimal(str(entry["total_due"])) <= Decimal(str(entry["paid_amount"]))):
+                        continue
+                    due = date.fromisoformat(entry["due_date"])
+                    if due < today:
+                        oldest = min(oldest or due, due)
+                    else:
+                        upcoming = min(upcoming or due, due)
+            item.update(is_overdue=live and loan["is_overdue"],
+                        days_late=(today - oldest).days if oldest and loan["is_overdue"] else None,
+                        next_due=upcoming.isoformat() if upcoming else None)
+            rows.append(item)
+        return {"rows": rows, "at_limit": len(rows) == 100, "as_of": today.isoformat()}
+
+    def directory_page(self, op, page):
+        staff = op == "staff-coverage"
+        require(not staff or (self.wide and self.role in MANAGERS), 403)
+        path = "company-staff/" if staff else "branches/"
+        data = self.call(path, params={"limit": 100, "skip": page * 100})
+        require(isinstance(data, list) and len(data) <= 100, 502)
+        rows = []
+        for record in data:
+            require(canonical(record["company_id"]) == self.company, 403)
+            uid = canonical(record["id"])
+            require(isinstance(record["is_active"], bool), 502)
+            if staff:
+                branch = canonical(record["branch_id"]) if record.get("branch_id") else None
+                rows.append(dict(id=uid, branch_id=branch, role=record["role"],
+                                 active=record["is_active"] and record["user"]["is_active"] is True))
+            elif self.wide or UUID(uid) in self.actor.branch_ids:
+                require(isinstance(record["name"], str) and record["name"].strip(), 502)
+                rows.append(dict(id=uid, name=record["name"].strip(), active=record["is_active"]))
+        return {"rows": rows, "at_limit": len(data) == 100}
+
     def listing(self, op, q):
         params = {}
         if op == "clients":
@@ -285,6 +343,23 @@ class Desk:
                     "analyst":self.role in ANALYSTS, "voter":self.role in VOTERS,
                     "finance":self.role in FINANCE, "cashier":self.role in CASHIERS, "lender":self.role in LENDERS,
                     "configure":self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}}
+        if op in ("application-summary", "committee-summary"):
+            require(self.role in LENDERS, 403)
+            source = "applications" if op == "application-summary" else "cases"
+            data = self.listing(source, q)
+            counts = {}
+            for item in data["rows"]:
+                state = item["status"]
+                require(isinstance(state, str) and state, 502)
+                counts[state] = counts.get(state, 0) + 1
+            return {"counts": counts, "at_limit": data["at_limit"]}
+        if op == "portfolio":
+            return self.portfolio_page(q.page)
+        if op == "portfolio-detail":
+            loan = self.one("loans", q.target)
+            return {**self.facility(loan), **pick(loan, "risk_level origination_channel")}
+        if op in ("branch-directory", "staff-coverage"):
+            return self.directory_page(op, q.page)
         if self.role not in LENDERS:
             require(op in {"loans","reference","loan-information","repayment-schedule","payment-history",
                            "receipts","receipt-pdf","preview","repay","statement","payments",
@@ -545,7 +620,7 @@ class Desk:
 
 @router.get("/{asset}")
 def screen(asset: str, request: Request):
-    if asset not in ("index.html", "app.css", "app.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
+    if asset not in ("index.html", "app.css", "app.js", "portfolio.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
         return Response(status_code=404)
     return FileResponse(UI / asset, headers={**NO_STORE, "X-Content-Type-Options":"nosniff",
         "Content-Security-Policy":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"})

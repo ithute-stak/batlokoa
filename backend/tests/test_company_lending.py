@@ -34,6 +34,8 @@ def setup_desk():
         assert request.headers["x-active-role"] == c.role.lower()
         assert "cookie" not in request.headers
         obj = c.handlers.get((request.method,path))
+        if callable(obj):
+            obj = obj(request.url.params)
         if obj is None:
             return httpx.Response(409,json={"detail":"internal error"})
         if isinstance(obj, bytes):
@@ -294,3 +296,77 @@ def test_score_and_agreement_gates(desk):
     assert desk.seen[-1][2]["include_mandate"] is False
     for op in ("repay","disburse","settle","quote"):
         assert desk.client.post(BASE+op,json=loan).status_code==403
+
+
+def test_portfolio_projection_and_dates(desk):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("Africa/Maseru")).date()
+    def due(days, **changes):
+        return dict(desk.loan["installments"][0], due_date=(today+timedelta(days=days)).isoformat(), **changes)
+    desk.loan["installments"] = [
+        due(-120, status="waived"), due(-100, is_superseded=True),
+        due(-90, superseded_by_cycle_id=str(uuid4())), due(-50, paid_amount="150"),
+        due(6), due(-34), due(2), due(-7),
+    ]
+    desk.app.state.lending_mode = "origination"
+    response = desk.client.post(BASE+"portfolio",json={})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    row = response.json()["rows"][0]
+    assert row["days_late"] == 34 and row["next_due"] == due(2)["due_date"]
+    assert row["balance"] == "125.56" and row["principal_amount"] == "150.00"
+    assert not {"installments", "schedule", "internal", "borrower_id"} & row.keys()
+    desk.loan["status"] = "completed"
+    closed = desk.client.post(BASE+"portfolio",json={}).json()["rows"][0]
+    assert not closed["is_overdue"] and closed["days_late"] is None and closed["next_due"] is None
+    for action in ("disburse","repay","settle","quote"):
+        assert desk.client.post(BASE+action,json={"target":row["id"]}).status_code == 403
+    assert all(method == "GET" for method,_,_ in desk.seen)
+
+
+def test_portfolio_scope_and_integrity(desk):
+    desk.role = "LOAN_OFFICER"
+    desk.loan["branch_id"] = str(uuid4())
+    for action in ("portfolio","portfolio-detail"):
+        assert desk.client.post(BASE+action,json={"target":desk.loan["id"]}).status_code == 403
+    desk.role = "COMPANY_OWNER"
+    assert desk.client.post(BASE+"portfolio-detail",json={"target":desk.loan["id"]}).json()["schedule"]
+    desk.handlers["GET","loans/"] = [desk.loan,desk.loan]
+    assert desk.client.post(BASE+"portfolio",json={}).status_code == 502
+    desk.handlers["GET","loans/"] = [dict(desk.loan,company_id=str(uuid4()))]
+    assert desk.client.post(BASE+"portfolio",json={}).status_code == 403
+    desk.handlers["GET","loans/"] = [dict(desk.loan,balance="invalid")]
+    assert desk.client.post(BASE+"portfolio",json={}).status_code == 502
+
+
+def test_dashboard_directory_and_workload(desk):
+    prepare_journey(desk)
+    staff = dict(**desk.scope,id=str(uuid4()),role="company_owner",is_active=True,
+                 user=dict(is_active=True,phone="private"))
+    desk.handlers["GET","company-staff/"] = [staff]
+    response = desk.client.post(BASE+"staff-coverage",json={})
+    assert response.json()["rows"][0]["active"] and "private" not in response.text
+    staff["company_id"] = str(uuid4())
+    assert desk.client.post(BASE+"staff-coverage",json={}).status_code == 403
+    desk.role = "BRANCH_MANAGER"
+    assert desk.client.post(BASE+"staff-coverage",json={}).status_code == 403
+    directory = desk.handlers["GET","branches/"]
+    directory.append(dict(directory[0],id=str(uuid4()),name="Elsewhere"))
+    assert len(desk.client.post(BASE+"branch-directory",json={}).json()["rows"]) == 1
+    summary = desk.client.post(BASE+"application-summary",json={}).json()
+    assert summary == {"counts":{"draft":1},"at_limit":False}
+    desk.draft["branch_id"] = str(uuid4())
+    assert desk.client.post(BASE+"application-summary",json={}).status_code == 403
+
+
+def test_portfolio_empty_and_branch_boundaries(desk):
+    desk.app.state.lending_mode = "read"
+    desk.role = "COLLECTIONS_OFFICER"
+    desk.handlers["GET","loans/"] = []
+    assert desk.client.post(BASE+"portfolio",json={}).json()["rows"] == []
+    assert desk.client.post(BASE+"staff-coverage",json={}).status_code == 403
+    assert desk.client.post(BASE+"application-summary",json={}).status_code == 403
+    assert desk.client.post(BASE+"portfolio",json={"branch_id":str(uuid4())}).status_code == 422
+    assert desk.client.post(BASE+"portfolio",json={},headers={"x-company-id":str(uuid4())}).status_code == 403
+    assert desk.client.post(BASE+"portfolio",json={},headers={"x-csrf-token":"bad"}).status_code == 403
+    assert len(desk.seen) == 1
