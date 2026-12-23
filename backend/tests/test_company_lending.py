@@ -504,3 +504,13 @@ def test_admin_attendance_roles(desk):
         service.run("staff-assign",Command(target=m["id"],revision=row["revision"],acknowledged=True,
                     assignment=dict(role="FINANCE_OFFICER",branch_id=b["id"])))
     assert all(x[0]=="GET" for x in c.seen)
+
+
+def test_only_workspace_permits_same_origin_framing(desk):
+    for asset, policy in [("index.html", "'none'"), ("workspace.html", "'self'")]:
+        response = desk.client.get(BASE+asset)
+        assert response.status_code == 200
+        assert "frame-ancestors "+policy+";" in response.headers["content-security-policy"]
+        assert response.headers["cache-control"] == "no-store"
+    desk.app.state.lending_mode = ""
+    assert desk.client.get(BASE+"workspace.html").status_code == 404

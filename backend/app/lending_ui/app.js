@@ -1,5 +1,25 @@
 'use strict';
 const $=s=>document.querySelector(s), modal=$('dialog'), panel=$('article');
+// The Flutter host owns navigation. Publish only authorized menu keys.
+// No credentials, staff claims or financial records leave this document.
+const hostFrame = location.pathname.endsWith('/workspace.html') ? window.frameElement : null;
+function syncMenu(){
+ if(!hostFrame)return;
+ const keys=Array.from($('nav').children,n=>n.dataset.view);
+ hostFrame.dataset.pages=keys.join(',');
+ hostFrame.dataset.selected=keys.includes(view)?view:'';
+ hostFrame.dispatchEvent(new Event('batlokoa-menu'));
+}
+if(hostFrame){
+ document.body.classList.add('integrated');
+ hostFrame.addEventListener('batlokoa-navigate',()=>{
+   const key=hostFrame.dataset.destination;
+   const item=Array.from($('nav').children).find(n=>n.dataset.view===key);
+   if(!access||!item||posting||item.disabled)return;
+   if(modal.open)modal.close();
+   item.click();
+ });
+}
 const views={
  dashboard:['Company dashboard',''],
  'admin-branches':['Branches',''], 'admin-staff':['Staff directory',''], 'admin-roles':['Roles and permissions',''],
@@ -26,7 +46,7 @@ function button(title,action,cls=''){
  try{await action()}catch(e){message(e)}finally{b.disabled=false}
  };return b
 }
-function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;$('#scope').textContent='Sign in again through Staff home'}
+function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;syncMenu();$('#scope').textContent='Sign in again through Staff home'}
 let initialProof;
 function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
 setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
@@ -101,6 +121,7 @@ async function load(){
  rows=[];$('#notice').className='';$('#notice').textContent='Loading…';
  $('h1').textContent=views[view][0];
  for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
+ syncMenu();
  if(view.startsWith('admin-'))return loadAdministration(gen);
  if(['dashboard','loans','overdue'].includes(view))return loadPortfolio(gen);
  if(view==='reports'){reports();return}
@@ -259,7 +280,7 @@ async function openRow(r,fromClient=false){
  const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
  let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
  if(view==='clients'&&r.status==='active')add('Documents',()=>documents(r));
- if(view==='clients'&&r.status==='active')add('KYC review',async()=>{
+ if(!hostFrame&&view==='clients'&&r.status==='active')add('KYC review',async()=>{
  const review=await call('kyc',{target});
  const items=[details(r),details(review)];
  if(verified(review)){
@@ -347,6 +368,10 @@ async function openRow(r,fromClient=false){
 }
 async function start(){
  access=await call('access');
+ if(hostFrame){
+   access.cash=false;
+   access.verify_kyc=false;
+ }
  $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'All branches':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
  for(const [k,[title]] of Object.entries(views)){
  if(['admin-branches','admin-staff'].includes(k)&&!access.wide&&access.role!=='BRANCH_MANAGER')continue;

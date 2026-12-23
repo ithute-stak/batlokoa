@@ -86,6 +86,102 @@ def check_administration(page,c,click):
     c.handlers=original
 
 
+def check_panel(browser, width, flutter=False):
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from backend.app.loanhub_staff_verifier import StaffIdentityUnverified
+
+    c = setup_desk()
+    c.app.state.lending_mode = "origination"
+    prepare_journey(c)
+    admin_records(c)
+    c.handlers["GET","credit-committee/cases"] = []
+    page = browser.new_page(viewport={"width":width, "height":850})
+    page.set_default_timeout(15000 if flutter else 4000)
+    page.context.add_cookies([dict(name=CSRF_COOKIE,value=c.csrf,url=WEB,secure=True)])
+    errors, logins = [], []
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    def handle(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if not req.url.startswith(WEB+"/"):
+            return route.abort()
+        if path == "/api/v1/staff/session":
+            return route.fulfill(json=dict(authenticated=True, role=c.role, company_id=str(c.company),
+                                           branch_ids=[],company_wide_scope=True))
+        if path.startswith(BASE):
+            response = c.client.request(req.method,req.url,content=req.post_data_buffer,
+                headers={k:v for k,v in req.all_headers().items() if k in
+                    ("x-csrf-token","origin","sec-fetch-site","content-type")})
+            headers = dict(response.headers)
+            headers["x-frame-options"] = "DENY"  # production edge, CSP governs modern browsers
+            return route.fulfill(status=response.status_code,headers=headers,body=response.content)
+        if path.startswith("/api/"):
+            logins.append(path)
+            return route.abort()
+        if flutter:
+            root = Path("build/company").resolve()
+            file = (root / (path.lstrip("/") or "index.html")).resolve()
+            if root in file.parents and file.is_file():
+                return route.fulfill(path=file)
+            return route.abort()
+        return route.fulfill(content_type="text/html",body=f"""
+            <iframe title="Loan management" style="border:0;width:95vw;height:95vh" src="{BASE}workspace.html"></iframe>
+        """)
+
+    page.route("**/*",handle)
+    page.goto(WEB+"/")
+    if flutter:
+        page.locator("flt-semantics-placeholder").evaluate("el=>el.click()")
+        page.get_by_role("button",name="Loan management",exact=False).first.click()
+    frame = page.frame_locator('iframe[title="Loan management"]')
+    frame.get_by_role("heading",name="Company dashboard",exact=True).wait_for()
+    assert frame.locator("aside").is_hidden()
+    def go(page_key):
+        page.locator("iframe").evaluate("""(f,k)=>{
+            f.dataset.destination=k;f.dispatchEvent(new Event('batlokoa-navigate'))
+        }""",page_key)
+    if flutter:
+        page.get_by_text("Branches",exact=True).first.click()
+    else:
+        go("admin-branches")
+    frame.get_by_role("heading",name="Branches",exact=True).wait_for()
+    frame.get_by_text("North office",exact=True).wait_for()
+    go("loans")
+    frame.get_by_role("button",name="Open",exact=True).click()
+    assert not frame.get_by_text("Record repayment",exact=True).count()
+    frame.get_by_role("button",name="Close",exact=True).click()
+    go("clients")
+    frame.get_by_role("button",name="Open",exact=True).click()
+    assert not frame.get_by_text("KYC review",exact=True).count()
+    assert len(page.context.pages)==1 and page.url==WEB+"/"
+    assert not errors and not logins, (errors,logins)
+    if flutter:
+        page.get_by_text("Home",exact=True).first.click()
+        page.locator("iframe").wait_for(state="detached")
+    else:
+        c.role="LOAN_OFFICER"
+        page.reload()
+        frame.get_by_role("heading",name="Company dashboard",exact=True).wait_for()
+        assert "admin-staff" not in page.locator("iframe").get_attribute("data-pages")
+        go("admin-staff")
+        assert page.locator("iframe").get_attribute("data-selected")=="dashboard"
+        page.context.clear_cookies()
+        frame.get_by_text("Sign in again through Staff home",exact=True).wait_for()
+        assert page.locator("iframe").get_attribute("data-pages")==""
+        def unverified(token):
+            raise StaffIdentityUnverified()
+        c.app.state.staff_login_config.verifier.verify = unverified
+        page.context.add_cookies([dict(name=CSRF_COOKIE,value=c.csrf,url=WEB,secure=True)])
+        page.reload()
+        frame.get_by_text("Staff verification required",exact=True).wait_for()
+        assert not page.locator("iframe").get_attribute("data-pages")
+    print("PASS",width,"single staff session and embedded lending", "Flutter" if flutter else "gateway")
+    page.close()
+    c.client.close()
+    c.app.state.staff_login_config.client.close()
+
+
 def run():
     c=setup_desk()
     prepare_journey(c)
@@ -96,7 +192,10 @@ def run():
         identity_verified=True,address_verified=True,phone_verified=True,reviewed_at="2026-12-01T10:00:00")
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"),headless=True)
+        if os.getenv("CHECK_FLUTTER_STAFF") == "1":
+            check_panel(browser,1366,flutter=True)
         for width in (375,1366):
+            check_panel(browser,width)
             c.loan["status"]="active"
             page=browser.new_page(viewport=dict(width=width,height=850))
             page.set_default_timeout(4000)

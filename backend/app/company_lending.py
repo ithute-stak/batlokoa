@@ -743,10 +743,14 @@ class Desk:
 
 @router.get("/{asset}")
 def screen(asset: str, request: Request):
-    if asset not in ("index.html", "app.css", "app.js", "portfolio.js", "administration.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
+    if asset not in ("workspace.html", "index.html", "app.css", "app.js", "portfolio.js", "administration.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
         return Response(status_code=404)
+    # Only the integrated staff surface can be framed, and only by this origin.
+    ancestors = "'self'" if asset == "workspace.html" else "'none'"
+    if asset == "workspace.html":
+        asset = "index.html"
     return FileResponse(UI / asset, headers={**NO_STORE, "X-Content-Type-Options":"nosniff",
-        "Content-Security-Policy":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"})
+        "Content-Security-Policy":f"default-src 'self'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'none'; object-src 'none'"})
 
 
 @router.post("/upload/{account}/{category}")
