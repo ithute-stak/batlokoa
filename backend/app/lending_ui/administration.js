@@ -3,13 +3,12 @@
 async function loadAdministration(gen) {
   const staff = view === 'admin-staff';
   const matrix = view === 'admin-roles';
+  const data=await call(matrix?'role-overview':staff?'staff-overview':'branch-overview');
+  if(gen!==generation||!data||!access)return;
+  applyAccess(data.access);
+  const {policy,directory,members}=data;
   const manage = access.write && access.configure && access.wide;
   const records = $('#records'), toolbar = $('#toolbar'), notice = $('#notice');
-  const [policy, directory, members] = await Promise.all([
-    call('admin-roles'), matrix ? null : portfolioPages('admin-branches', gen),
-    staff ? portfolioPages('admin-staff', gen) : null
-  ]);
-  if (gen !== generation) return;
   const title = code => pretty(code.toLowerCase());
   if (matrix) {
     notice.textContent = 'LoanHub defines these roles. Assignment also depends on your access and the selected membership.';

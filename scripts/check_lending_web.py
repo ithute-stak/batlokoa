@@ -99,7 +99,7 @@ def check_panel(browser, width, flutter=False):
     page = browser.new_page(viewport={"width":width, "height":850})
     page.set_default_timeout(15000 if flutter else 4000)
     page.context.add_cookies([dict(name=CSRF_COOKIE,value=c.csrf,url=WEB,secure=True)])
-    errors, logins = [], []
+    errors, logins, reads = [], [], []
     page.on("pageerror",lambda error: errors.append(str(error)))
     def handle(route):
         req = route.request
@@ -110,6 +110,10 @@ def check_panel(browser, width, flutter=False):
             return route.fulfill(json=dict(authenticated=True, role=c.role, company_id=str(c.company),
                                            branch_ids=[],company_wide_scope=True))
         if path.startswith(BASE):
+            if req.method == "POST":
+                reads.append(path.removeprefix(BASE))
+                if reads == ["dashboard-overview"] and not flutter:
+                    return route.fulfill(status=429,headers={"Retry-After":"1"},json={"code":"STAFF_RATE_LIMITED"})
             response = c.client.request(req.method,req.url,content=req.post_data_buffer,
                 headers={k:v for k,v in req.all_headers().items() if k in
                     ("x-csrf-token","origin","sec-fetch-site","content-type")})
@@ -156,6 +160,9 @@ def check_panel(browser, width, flutter=False):
     assert not frame.get_by_text("KYC review",exact=True).count()
     assert len(page.context.pages)==1 and page.url==WEB+"/"
     assert not errors and not logins, (errors,logins)
+    assert reads.count("dashboard-overview") == (1 if flutter else 2)
+    assert reads.count("branch-overview") == reads.count("portfolio-overview") == 1
+    assert not set(reads).intersection({"access","portfolio","staff-coverage","branch-directory","admin-roles"})
     if flutter:
         page.get_by_text("Home",exact=True).first.click()
         page.locator("iframe").wait_for(state="detached")

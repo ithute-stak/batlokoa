@@ -2,28 +2,6 @@
 
 let portfolioFilters = null;
 
-// One authenticated request per LoanHub page. Never publish partial financial totals.
-async function portfolioPages(op, gen) {
-  const result = [], seen = new Set();
-  let date;
-  for (let index = 0; index <= 10000; index++) {
-    if (gen !== generation) return;
-    const batch = await call(op, {page:index});
-    if (gen !== generation) return;
-    if (index && batch.as_of !== date) break;
-    if (op==='portfolio' && !batch.as_of) throw Error('Portfolio date unavailable.');
-    date = batch.as_of;
-    for (const row of batch.rows) {
-      if (seen.has(row.id)) throw Error('Records changed while loading. Refresh to try again.');
-      seen.add(row.id);
-      result.push(row);
-    }
-    if (!batch.at_limit) return {items:result, date};
-    if (op === 'portfolio') $('#notice').textContent = 'Loading portfolio · '+result.length+' loans read…';
-  }
-  throw Error('Could not load a complete portfolio. Refresh to try again.');
-}
-
 function portfolioTotal(items, key) {
   const cents = items.reduce((n, item) => n + BigInt(item[key].replace('.', '')), 0n);
   const abs = cents < 0n ? -cents : cents;
@@ -47,29 +25,20 @@ function exportPortfolio(items, date) {
   setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 }
 
-async function loadPortfolio(gen) {
+async function loadPortfolio(gen, initial) {
   const dashboard = view === 'dashboard';
-  const managers = access.wide && access.lender;
-  let loans, directory, coverage, date;
+  let data;
   try {
-    const optional = async op => {
-      try { return (await portfolioPages(op,gen))?.items; }
-      catch (error) {
-        if (!access) throw error;
-        return null;
-      }
-    };
-    const book = await portfolioPages('portfolio', gen);
-    if (gen !== generation) return;
-    loans = book.items;
-    date = book.date;
-    directory = await optional('branch-directory');
-    if (dashboard && managers) coverage = await optional('staff-coverage');
+    data=initial || await call(dashboard?'dashboard-overview':'portfolio-overview');
   } catch (error) {
     if (gen === generation || !access) message(error);
     return;
   }
-  if (gen !== generation || !access) return;
+  if (gen !== generation || !access || !data) return;
+  if(!initial)applyAccess(data.access);
+  const managers = access.wide && access.lender;
+  const {items:loans,date}=data.book;
+  const directory=data['branch-directory'], coverage=data['staff-coverage'];
 
   const branches = new Map((directory || []).map(b=>[b.id,b.name+(b.active?'':' (inactive)')]));
   const branchKey = r=>r.branch_id || 'none';
@@ -192,7 +161,8 @@ async function loadPortfolio(gen) {
     box.append(heading,el('small','Loading…'));
     queues.append(box);
     try {
-      const summary=await call(op);
+      const summary=data[op];
+      if(!summary)throw Error("Summary unavailable");
       if (gen!==generation) return;
       box.replaceChildren(heading);
       if(summary.at_limit) box.append(el('small','LoanHub limit reached · latest records only'));
