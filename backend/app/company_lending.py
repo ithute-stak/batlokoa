@@ -165,7 +165,7 @@ class Desk:
         require(employee.active and self.role in (LENDERS | CASHIERS) and
                 employee.company_id == cfg.verifier._company_id and
                 (self.role in MANAGERS if self.wide else len(employee.branch_ids) == 1), 403)
-        self.staff_context = cfg.verifier._use_staff_context
+        self.staff_context = getattr(cfg.verifier, "_use_staff_context", True)
         self.root = cfg.loanhub_origin.rstrip("/") + "/api/v1/"
         self.headers = {"Authorization":"Bearer " + record.access_token,
                         "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
