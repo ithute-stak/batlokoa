@@ -19,6 +19,10 @@ class StaffVerificationUnavailable(Exception):
     pass
 
 
+class StaffIdentityUnverified(StaffVerificationUnavailable):
+    """LoanHub explicitly reports an unverified active member."""
+
+
 class StaffVerificationTemporary(StaffVerificationUnavailable):
     """Upstream availability failure, not proof of invalid credentials."""
 
@@ -136,6 +140,8 @@ class LoanHubStaffVerifier:
             # and precisely one active membership in Batlokoa. No user flag
             # or LoanHub permission is ever changed by this adapter.
             if me.get("is_verified") is not True:
+                if me.get("is_verified") is False and not self._allow_unverified_company_owner:
+                    raise StaffIdentityUnverified()
                 if not (
                     self._allow_unverified_company_owner
                     and me.get("is_verified") is False

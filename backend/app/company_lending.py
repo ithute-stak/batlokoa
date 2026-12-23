@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from .loanhub_staff_verifier import StaffVerificationTemporary, StaffVerificationUnavailable
+from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
 from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config
 
 router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
@@ -612,6 +612,9 @@ def _dispatch(op, request, q, upload=None):
         if isinstance(result,Response):
             return result
         return JSONResponse(safe_json(result), headers=NO_STORE)
+    except StaffIdentityUnverified:
+        # A valid attendance session does not confer lending privileges.
+        return JSONResponse({"code":"STAFF_IDENTITY_UNVERIFIED"},status_code=403,headers=NO_STORE)
     except StaffVerificationTemporary:
         status = 503
     except StaffVerificationUnavailable:

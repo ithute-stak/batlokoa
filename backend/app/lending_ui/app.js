@@ -37,6 +37,14 @@ async function call(op,payload={},pdf=false){
  if(file)headers['X-Account-Reference']=payload.confirm;
  const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
  if(res.status===401)expire();
+ if(res.status===403){
+ const reason=await res.json().catch(()=>null);
+ if(reason?.code==='STAFF_IDENTITY_UNVERIFIED'){
+ expire();
+ $('#scope').textContent='Staff verification required';
+ throw Error('LoanHub requires verification of your staff account before you can use lending. Contact your LoanHub platform administrator.');
+ }
+ }
  if(op==='verify-kyc'){
  if(res.status===409)throw Error('The record changed or is ineligible. Reopen KYC review and check the current status.');
  if(res.status===422)throw Error('Check the evidence reference and all four verification checks.');
