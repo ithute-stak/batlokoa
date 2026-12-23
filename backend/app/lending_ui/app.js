@@ -2,6 +2,7 @@
 const $=s=>document.querySelector(s), modal=$('dialog'), panel=$('article');
 const views={
  dashboard:['Company dashboard',''],
+ 'admin-branches':['Branches',''], 'admin-staff':['Staff directory',''], 'admin-roles':['Roles and permissions',''],
  loans:['Loan portfolio','loan_reference folio_number status balance maturity_date'],
  overdue:['Arrears','loan_reference status balance maturity_date'],
  clients:['Clients','account_reference full_name status'],
@@ -33,7 +34,7 @@ async function call(op,payload={},pdf=false){
  const proof=readProof();if(!initialProof)initialProof=proof;
  if(!proof||proof!==initialProof){expire();throw Error('Staff sign-in required.')}
  const file=payload.file;
- const route=file?'upload/'+payload.target+'/'+payload.choice:op;
+ const route=op==='create-staff'?'../manage/members':file?'upload/'+payload.target+'/'+payload.choice:op;
  const headers={'Content-Type':file?file.type:'application/json','X-CSRF-Token':decodeURIComponent(proof)};
  if(file)headers['X-Account-Reference']=payload.confirm;
  const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
@@ -100,6 +101,7 @@ async function load(){
  rows=[];$('#notice').className='';$('#notice').textContent='Loading…';
  $('h1').textContent=views[view][0];
  for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
+ if(view.startsWith('admin-'))return loadAdministration(gen);
  if(['dashboard','loans','overdue'].includes(view))return loadPortfolio(gen);
  if(view==='reports'){reports();return}
  const data=await call(view,{page,search:serverQuery});if(gen!==generation)return;
@@ -347,8 +349,9 @@ async function start(){
  access=await call('access');
  $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'All branches':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
  for(const [k,[title]] of Object.entries(views)){
+ if(['admin-branches','admin-staff'].includes(k)&&!access.wide&&access.role!=='BRANCH_MANAGER')continue;
  if(k==='contracts'&&!access.wide)continue;
- if(!access.lender&&!['dashboard','loans','overdue','reports'].includes(k))continue;
+ if(!access.lender&&!['dashboard','loans','overdue','reports','admin-roles'].includes(k))continue;
  const b=button(title,()=>{view=k;page=0;query=filter=serverQuery='';portfolioFilters=null;return load()});b.dataset.view=k;$('nav').append(b)
  }
  await load()

@@ -1,4 +1,5 @@
 """Staff-only LoanHub facade. No arbitrary URLs, forwarded credentials or tenant hints."""
+import hashlib
 import json
 import re
 import secrets
@@ -72,7 +73,25 @@ class Registration(BaseModel):
     consent_to_credit_checks: bool = Field(strict=True)
 
 
+class BranchDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=150)
+    district: str = Field(min_length=1, max_length=100)
+    town: str | None = Field(default=None, max_length=100)
+    address: str | None = Field(default=None, max_length=500)
+    phone: str | None = Field(default=None, max_length=30)
+    email: str | None = Field(default=None, max_length=150, pattern=r"^[^@ ]+@[^@ ]+[.][^@ ]+$")
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: str = Field(max_length=40)
+    branch_id: UUID | None
+
+
 class Command(BaseModel):
+    branch: BranchDraft | None = None
+    assignment: Assignment | None = None
     registration: Registration | None = None
     verified_income: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)
     household_expenses: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
@@ -146,6 +165,7 @@ class Desk:
         require(employee.active and self.role in (LENDERS | CASHIERS) and
                 employee.company_id == cfg.verifier._company_id and
                 (self.role in MANAGERS if self.wide else len(employee.branch_ids) == 1), 403)
+        self.staff_context = cfg.verifier._use_staff_context
         self.root = cfg.loanhub_origin.rstrip("/") + "/api/v1/"
         self.headers = {"Authorization":"Bearer " + record.access_token,
                         "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
@@ -192,6 +212,106 @@ class Desk:
         item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
             for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
         return item
+
+    def administration(self, op, q, write):
+        owner = self.role == "COMPANY_OWNER"
+        manage = write and self.wide and (owner or self.role == "COMPANY_ADMIN")
+        roles = LENDERS | CASHIERS
+        allowed = (roles - MANAGERS) | (MANAGERS - {"COMPANY_OWNER"} if owner else set())
+        supported = LENDERS if self.staff_context else roles
+        if op == "admin-roles":
+            return {"roles": [{
+                "role": role, "scope": "Company" if role in MANAGERS else "Branch",
+                "assignable": manage and role in allowed and role in supported,
+                "sign_in": "Supported" if role in supported else "Unavailable with attendance",
+                "administration": ("Branches and staff" if role == "COMPANY_OWNER" else
+                                   "Branches and branch staff" if role == "COMPANY_ADMIN" else
+                                   "View directory" if role in VOTERS else "Permissions only"),
+                "lending": [name for name, group in [
+                    ("Portfolio", roles), ("Applications", LENDERS), ("Assessment", ANALYSTS),
+                    ("Committee", VOTERS)] if role in group],
+            } for role in sorted(roles)]}
+
+        require((self.wide and self.role in MANAGERS) or self.role == "BRANCH_MANAGER", 403)
+
+        def project(row, staff, target=None):
+            uid = canonical(row["id"])
+            require(canonical(row["company_id"]) == self.company and
+                    (target is None or uid == str(target)), 403)
+            require(type(row["is_active"]) is bool, 502)
+            branch = row["branch_id"] if staff else uid
+            if branch is not None:
+                branch = canonical(branch)
+            require(self.wide or (branch and UUID(branch) in self.actor.branch_ids), 403)
+            if staff:
+                user = row["user"]
+                person = user.get("person") or {}
+                require(canonical(user["id"]) == canonical(row["user_id"]), 403)
+                role = row["role"].upper()
+                editable = (manage and UUID(user["id"]) != self.actor.user_id and
+                            role in allowed and user["role"].upper() in allowed)
+                out = dict(id=uid, role=role, branch_id=branch, is_active=row["is_active"],
+                           name=" ".join(filter(None, [person.get("first_name"), person.get("last_name")]))
+                                or "Member " + uid[:8],
+                           account_active=user["is_active"], verified=user["is_verified"], editable=editable)
+                snapshot = [out, row["updated_at"], row["user_id"], user["role"], row["is_primary"]]
+            else:
+                require(type(row["is_headquarters"]) is bool, 502)
+                out = pick(row, "id name district town address phone email is_active is_headquarters")
+                snapshot = out
+            out["revision"] = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+            return out
+
+        staff = op in {"admin-staff", "staff-assign", "staff-suspend", "staff-restore"}
+        path = "company-staff/" if staff else "branches/"
+        if op in {"admin-staff", "admin-branches"}:
+            batch = self.call(path, params={"skip": q.page * 100, "limit": 100})
+            require(isinstance(batch, list) and len(batch) <= 100, 502)
+            return {"rows": [project(row, staff) for row in batch], "at_limit": len(batch) == 100}
+
+        require(manage and q.acknowledged, 403)
+        if op == "branch-create":
+            require(q.branch and not q.target)
+            data = q.branch.model_dump()
+            result = project(self.call(path, "POST", dict(data, company_id=self.company)), False)
+            require(not result["is_headquarters"] and result["name"] == data["name"], 502)
+            return result
+
+        require(q.target and q.revision)
+        path += str(q.target)
+        old = project(self.call(path), staff, q.target)
+        require(old["revision"] == q.revision, 409)
+        method = "PUT"
+        if staff:
+            require(old["editable"], 403)
+            if op == "staff-assign":
+                require(q.assignment and q.assignment.role in allowed & supported, 403)
+                role = q.assignment.role
+                branch = q.assignment.branch_id
+                data = dict(role=role.lower(), branch_id=str(branch) if branch else None)
+            else:
+                role, branch = old["role"], old["branch_id"]
+                data = dict(is_active=op == "staff-restore")
+                require(old["is_active"] != data["is_active"], 409)
+            if op != "staff-suspend":
+                require(role in supported, 403)
+                require((role in MANAGERS) == (branch is None))
+                if branch:
+                    dest = project(self.call("branches/" + str(branch)), False, branch)
+                    require(dest["is_active"], 409)
+        elif op == "branch-edit":
+            require(q.branch)
+            data = q.branch.model_dump()
+        else:
+            enable = op == "branch-activate"
+            require(enable or not old["is_headquarters"], 403)
+            require(old["is_active"] != enable, 409)
+            path += "/activate" if enable else "/deactivate"
+            method, data = "PATCH", None
+        saved = project(self.call(path, method, data), staff, q.target)
+        expected = data if data is not None else {"is_active": op == "branch-activate"}
+        require(all(saved[k] == (v.upper() if k == "role" else v) for k, v in expected.items()), 502)
+        return saved
 
     def portfolio_page(self, page):
         # Keep schedules and personal data out of the index. Fetch a fresh
@@ -343,6 +463,9 @@ class Desk:
                     "analyst":self.role in ANALYSTS, "voter":self.role in VOTERS,
                     "finance":self.role in FINANCE, "cashier":self.role in CASHIERS, "lender":self.role in LENDERS,
                     "configure":self.role in {"COMPANY_OWNER","COMPANY_ADMIN"}}
+        if op in {"admin-branches", "admin-staff", "admin-roles", "branch-create", "branch-edit",
+                  "branch-activate", "branch-deactivate", "staff-assign", "staff-suspend", "staff-restore"}:
+            return self.administration(op, q, can_write)
         if op in ("application-summary", "committee-summary"):
             require(self.role in LENDERS, 403)
             source = "applications" if op == "application-summary" else "cases"
@@ -620,7 +743,7 @@ class Desk:
 
 @router.get("/{asset}")
 def screen(asset: str, request: Request):
-    if asset not in ("index.html", "app.css", "app.js", "portfolio.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
+    if asset not in ("index.html", "app.css", "app.js", "portfolio.js", "administration.js") or getattr(request.app.state, "lending_mode", "") not in MODES:
         return Response(status_code=404)
     return FileResponse(UI / asset, headers={**NO_STORE, "X-Content-Type-Options":"nosniff",
         "Content-Security-Policy":"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"})
@@ -684,6 +807,9 @@ def _dispatch(op, request, q, upload=None):
                     verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
             result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
+        if op == "access":
+            result["create_staff"] = (employee.role == "COMPANY_OWNER" and result["write"] and
+                                      getattr(request.app.state, "staff_account_creation_enabled", False) is True)
         if isinstance(result,Response):
             return result
         return JSONResponse(safe_json(result), headers=NO_STORE)

@@ -261,7 +261,7 @@ async function loadPortfolio(gen) {
     }
     if(access.lender && !branch.value)records.append(el('h3','Review queues'),queues);
     const links=controls();
-    for(const key of ['clients','applications','cases','products','contracts','reports']){
+    for(const key of ['clients','applications','cases','products','contracts','reports','admin-branches','admin-staff','admin-roles']){
       const nav=$('nav [data-view="'+key+'"]');
       if(nav)links.append(button(views[key][0]+' →',()=>nav.click()));
     }
