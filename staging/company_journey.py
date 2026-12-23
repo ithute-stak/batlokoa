@@ -214,6 +214,20 @@ def run():
             db.commit()
         print("PASS: risk flags, expiry, profile preservation and cross-company isolation")
         print("PASS: manager KYC verification, audit, incomplete checks and replay rejection")
+        # This account has no KYC row yet. Exercise the insert and a separate read.
+        fresh=call("kyc",target=created["id"])
+        assert fresh["status"]=="not_started" and fresh["revision"].endswith("/new")
+        request=dict(checks,target=created["id"],confirm=created["account_reference"],
+                     revision=fresh["revision"],evidence="SYNTHETIC-FIRST-SAVE")
+        saved=call("verify-kyc",**request)
+        confirmed=call("kyc",target=created["id"])
+        assert saved==confirmed and confirmed["status"]=="verified" and confirmed["reviewed_at"]
+        assert confirmed["revision"]!=fresh["revision"]
+        call("verify-kyc",409,**request)
+        with SessionLocal() as db:
+            events=db.query(AuditLog).filter_by(action="company_client.kyc_verified",company_id=company).all()
+            assert sum(e.event_data["client_id"]==created["id"] for e in events)==1
+        print("PASS: first KYC insert, independent read, audit and replay rejection")
         assert call("submit",**args)["status"]=="submitted"
         assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
         assert call("applications")["rows"][0]["id"]==draft["id"]

@@ -10,7 +10,8 @@ def run():
     path="company-clients/"+c.person["id"]+"/kyc-review"
     review=dict(**c.scope,id=c.person["id"],revision="test",eligible=True,status="not_started")
     c.handlers["GET",path]=review
-    c.handlers["PATCH",path]=dict(review,status="verified",eligible=False)
+    c.handlers["PATCH",path]=dict(review,status="verified",eligible=False,revision="saved",
+        identity_verified=True,address_verified=True,phone_verified=True,reviewed_at="2026-12-01T10:00:00")
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"),headless=True)
         for width in (375,1366):
@@ -62,14 +63,20 @@ def run():
             page.get_by_text("FILE-1").wait_for()
             click("Close")
             click("Open")
+            c.handlers["GET",path]=review
+            assert not page.get_by_text("Issue activation code",exact=True).count()
             click("KYC review")
             click("Record verification")
             page.locator('[name=evidence]').fill("CASE-1234")
             for name in ("identity_verified","address_verified","phone_verified","screening_clear"):
                 page.locator(f'[name={name}]').check()
             click("Review")
+            if width==1366:
+                c.handlers["GET",path]=c.handlers["PATCH",path]
             click("Confirm · Verify KYC")
-            page.get_by_text("LoanHub response").wait_for()
+            page.get_by_text("KYC saved" if width==1366 else "KYC save unconfirmed",exact=True).wait_for()
+            assert page.get_by_text("Issue activation code",exact=True).count()==int(width==1366)
+            assert [method for method,url,_ in c.seen if url==path][-3:]==["GET","PATCH","GET"]
             assert any(method=="PATCH" and url==path and data["evidence"]=="CASE-1234"
                        for method,url,data in c.seen)
             click("Close")
