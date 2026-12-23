@@ -38,7 +38,12 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
   });
 
   void selectTab(int index) {
-    if (widget.busy || index == tab) return;
+    if (widget.busy) return;
+    if (index == tab) {
+      if (tab == _lendingTab) _lending.refresh();
+      return;
+    }
+    if (lendingAvailable) _lending.remember(index == _lendingTab);
     if (tab == _lendingTab) _lending.reset();
     setState(() => tab = index);
   }
@@ -123,6 +128,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
   @override
   void initState() {
     super.initState();
+    if (lendingAvailable && _lending.restore) tab = _lendingTab;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
@@ -149,6 +155,7 @@ class _StaffWorkspaceShellState extends State<StaffWorkspaceShell> with WidgetsB
     if (!identical(oldWidget.gateway, widget.gateway) ||
         !identical(oldWidget.session, widget.session)) {
       _lending.reset();
+      if (lendingAvailable) _lending.remember(false);
       tab = 0;
       _monitor?.stop();
       _monitor = null;
