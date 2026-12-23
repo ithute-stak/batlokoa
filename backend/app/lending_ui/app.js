@@ -50,7 +50,8 @@ function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel
 let initialProof;
 function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
 setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
-async function call(op,payload={},pdf=false){
+async function call(op,payload={},pdf=false,retry=true){
+ const requested=generation;
  const proof=readProof();if(!initialProof)initialProof=proof;
  if(!proof||proof!==initialProof){expire();throw Error('Staff sign-in required.')}
  const file=payload.file;
@@ -58,6 +59,16 @@ async function call(op,payload={},pdf=false){
  const headers={'Content-Type':file?file.type:'application/json','X-CSRF-Token':decodeURIComponent(proof)};
  if(file)headers['X-Account-Reference']=payload.confirm;
  const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
+ if(res.status===429 && retry && op.endsWith('-overview') && requested===generation){
+   const seconds=Number(res.headers.get('Retry-After')||60);
+   if(Number.isInteger(seconds)&&seconds>0&&seconds<=90){
+     $('#notice').textContent='LoanHub is busy. Retrying this view in '+seconds+' seconds…';
+     await new Promise(resolve=>setTimeout(resolve,seconds*1000));
+     if(requested!==generation)return null;
+     return call(op,payload,pdf,false);
+   }
+ }
+ if(res.status===409&&op.endsWith('-overview'))throw Error('Records changed while loading. Refresh to try again.');
  if(res.status===401)expire();
  if(res.status===403){
  const reason=await res.json().catch(()=>null);
@@ -114,7 +125,7 @@ function draw(){
  if(view==='applications'){metric('Drafts shown',data.filter(r=>r.status==='draft').length);metric('Awaiting review',data.filter(r=>r.status==='submitted').length)}
  $('#records').replaceChildren(data.length?table(data,views[view][1],row=>button('Open',()=>openRow(row))):el('p','No matching records on this page.'));
 }
-async function load(){
+async function load(initial=null){
  if(!access||posting)return;
  const gen=++generation;
  for(const k of ['#records','#toolbar','#metrics','footer'])$(k).replaceChildren();
@@ -123,7 +134,7 @@ async function load(){
  for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
  syncMenu();
  if(view.startsWith('admin-'))return loadAdministration(gen);
- if(['dashboard','loans','overdue'].includes(view))return loadPortfolio(gen);
+ if(['dashboard','loans','overdue'].includes(view))return loadPortfolio(gen,initial);
  if(view==='reports'){reports();return}
  const data=await call(view,{page,search:serverQuery});if(gen!==generation)return;
  rows=data.rows;
@@ -366,8 +377,9 @@ async function openRow(r,fromClient=false){
  }}
  show(title,...children)
 }
-async function start(){
- access=await call('access');
+function applyAccess(current){
+ access=current;
+ $('nav').replaceChildren();
  if(hostFrame){
    access.cash=false;
    access.verify_kyc=false;
@@ -379,7 +391,16 @@ async function start(){
  if(!access.lender&&!['dashboard','loans','overdue','reports','admin-roles'].includes(k))continue;
  const b=button(title,()=>{view=k;page=0;query=filter=serverQuery='';portfolioFilters=null;return load()});b.dataset.view=k;$('nav').append(b)
  }
- await load()
+ for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
+ syncMenu();
+}
+async function start(){
+ $('#notice').textContent='Loading dashboard…';
+ const gen=generation;
+ const data=await call('dashboard-overview');
+ if(gen!==generation || !data)return;
+ applyAccess(data.access);
+ await load(data)
 }
 $('#reload').onclick=()=>{if(access)load().catch(message);else location.reload()};
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});

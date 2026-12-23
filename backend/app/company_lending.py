@@ -16,7 +16,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
+from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationThrottled, StaffVerificationUnavailable
 from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config
 
 router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
@@ -154,6 +154,9 @@ def canonical(value):
 
 def safe_json(value):
     return json.loads(json.dumps(value, default=str, allow_nan=False))
+
+
+OVERVIEWS = {"dashboard-overview", "portfolio-overview", "branch-overview", "staff-overview", "role-overview"}
 
 
 class Desk:
@@ -455,7 +458,56 @@ class Desk:
         return {"latest":latest,"revision":result["revision"],
                 "policies":[pick(p,"id name version") for p in result["policies"]]}
 
+    def complete_pages(self, op):
+        """Fetch bounded, scoped read pages under this request's verified identity."""
+        rows, seen, as_of = [], set(), None
+        for page in range(100):
+            batch = self.run(op, Command(page=page))
+            if page == 0:
+                as_of = batch.get("as_of")
+            require(as_of == batch.get("as_of"), 409)
+            for row in batch["rows"]:
+                require(row["id"] not in seen, 409)
+                seen.add(row["id"])
+                rows.append(row)
+            if not batch["at_limit"]:
+                return {"items": rows, "date": as_of}
+        raise Denied(502)  # Never present partial balances or directories.
+
+    def overview(self, op):
+        data = {"access": self.run("access", Command())}
+        if op in {"branch-overview", "staff-overview", "role-overview"}:
+            data["policy"] = self.run("admin-roles", Command())
+            if op != "role-overview":
+                data["directory"] = self.complete_pages("admin-branches")
+            if op == "staff-overview":
+                data["members"] = self.complete_pages("admin-staff")
+            return data
+
+        data["book"] = self.complete_pages("portfolio")
+        optional = ["branch-directory"]
+        if op == "dashboard-overview":
+            if self.wide and self.role in MANAGERS:
+                optional.append("staff-coverage")
+            if self.role in LENDERS:
+                optional.extend(["application-summary", "committee-summary"])
+        for key in optional:
+            try:
+                if key.endswith("-summary"):
+                    data[key] = self.run(key, Command())
+                else:
+                    data[key] = self.complete_pages(key)["items"]
+            except Denied as exc:
+                if exc.status in (401, 429):
+                    raise
+                data[key] = None
+            except (httpx.HTTPError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
+                data[key] = None
+        return data
+
     def run(self, op, q, upload=None):
+        if op in OVERVIEWS:
+            return self.overview(op)
         can_write = self.mode in ("origination", "full")
         cash = self.mode in ("cash", "full")
         if op == "access":
@@ -811,8 +863,9 @@ def _dispatch(op, request, q, upload=None):
                     verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
             result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
-        if op == "access":
-            result["create_staff"] = (employee.role == "COMPANY_OWNER" and result["write"] and
+        if op == "access" or op in OVERVIEWS:
+            permissions = result if op == "access" else result["access"]
+            permissions["create_staff"] = (employee.role == "COMPANY_OWNER" and permissions["write"] and
                                       getattr(request.app.state, "staff_account_creation_enabled", False) is True)
         if isinstance(result,Response):
             return result
@@ -820,6 +873,9 @@ def _dispatch(op, request, q, upload=None):
     except StaffIdentityUnverified:
         # A valid attendance session does not confer lending privileges.
         return JSONResponse({"code":"STAFF_IDENTITY_UNVERIFIED"},status_code=403,headers=NO_STORE)
+    except StaffVerificationThrottled as exc:
+        return JSONResponse({"code":"STAFF_RATE_LIMITED"}, status_code=429,
+                            headers={**NO_STORE, "Retry-After":str(max(1,exc.retry_after))})
     except StaffVerificationTemporary:
         status = 503
     except StaffVerificationUnavailable:

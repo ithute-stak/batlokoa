@@ -514,3 +514,61 @@ def test_only_workspace_permits_same_origin_framing(desk):
         assert response.headers["cache-control"] == "no-store"
     desk.app.state.lending_mode = ""
     assert desk.client.get(BASE+"workspace.html").status_code == 404
+
+
+def test_overviews_budget_and_scope(desk,monkeypatch):
+    c=desk
+    c.app.state.lending_mode="origination"
+    admin_records(c)
+    c.handlers["GET","credit-committee/cases"]=[]
+    book=[dict(c.loan,id=str(uuid4())) for _ in range(437)]
+    def loans(params):
+        start=int(params["skip"])
+        return book[start:start+int(params["limit"])]
+    c.handlers["GET","loans/"]=loans
+    cfg=c.app.state.staff_login_config
+    actor=cfg.verifier.verify("test-only")
+    checks=[]
+    cfg.verifier._use_staff_context=True
+    cfg.verifier.verify=lambda token: checks.append("context") or actor
+    monkeypatch.setattr(LoanHubStaffVerifier,"verify",lambda self,token: checks.append("identity") or actor)
+    for op in ("dashboard","portfolio","branch","staff","role"):
+        response=c.client.post(BASE+op+"-overview",json={})
+        assert response.status_code==200
+        body=response.json()
+        assert not body["access"]["cash"]
+        if op in ("dashboard","portfolio"):
+            assert len(body["book"]["items"])==437
+        if op=="dashboard":
+            assert len(body["staff-coverage"])==1
+            assert body["application-summary"]["counts"]=={"draft":1}
+            assert "Sample Officer" not in response.text
+        if op=="staff":
+            assert len(body["members"]["items"])==1
+            assert "private" not in response.text
+    assert checks==["context","identity"]*5
+    assert all(method=="GET" for method,_,_ in c.seen)
+    book[-1]["company_id"]=str(uuid4())
+    denied=c.client.post(BASE+"dashboard-overview",json={})
+    assert denied.status_code==403 and "items" not in denied.text
+
+
+def test_overviews_reject_incomplete_read_and_keep_throttled_session(desk):
+    from backend.app.loanhub_staff_verifier import StaffVerificationThrottled
+    c=desk
+    cfg=c.app.state.staff_login_config
+    original=cfg.verifier.verify
+    def throttle(token):
+        raise StaffVerificationThrottled("13")
+    cfg.verifier.verify=throttle
+    response=c.client.post(BASE+"dashboard-overview",json={})
+    assert response.status_code==429 and response.headers["retry-after"]=="13"
+    assert not c.seen
+    cfg.verifier.verify=original
+    assert c.client.post(BASE+"role-overview",json={}).status_code==200
+    c.role="LOAN_OFFICER"
+    assert c.client.post(BASE+"staff-overview",json={}).status_code==403
+    assert c.client.post(BASE+"branch-overview",json={}).status_code==403
+    c.handlers["GET","loans/"]=[dict(c.loan,id=str(uuid4())) for _ in range(100)]
+    response=c.client.post(BASE+"portfolio-overview",json={})
+    assert response.status_code==409 and "items" not in response.text
