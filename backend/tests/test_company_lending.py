@@ -370,3 +370,137 @@ def test_portfolio_empty_and_branch_boundaries(desk):
     assert desk.client.post(BASE+"portfolio",json={},headers={"x-company-id":str(uuid4())}).status_code == 403
     assert desk.client.post(BASE+"portfolio",json={},headers={"x-csrf-token":"bad"}).status_code == 403
     assert len(desk.seen) == 1
+
+
+def admin_records(c):
+    branch = dict(company_id=str(c.company), id=str(c.branch), name="North office",
+                  district="Leribe", is_active=True, is_headquarters=False)
+    user = dict(id=str(uuid4()), role="loan_officer", is_active=True, is_verified=True,
+                person=dict(first_name="Sample", last_name="Officer", national_id="private"))
+    member = dict(**c.scope, id=str(uuid4()), user_id=user["id"], role=user["role"],
+                  is_primary=True, is_active=True, updated_at="v1", user=user)
+    for path, row in [("branches/", branch), ("company-staff/", member)]:
+        c.handlers["GET",path] = [row]
+        c.handlers["GET",path+row["id"]] = row
+    return branch, member
+
+
+def test_admin_staff(desk):
+    c = desk
+    c.app.state.lending_mode = "origination"
+    branch, m = admin_records(c)
+    def post(op, **data):
+        return c.client.post(BASE+op,json=data)
+    assert not post("access").json()["cash"]
+    assert not post("access").json()["create_staff"]
+    row = post("admin-staff").json()["rows"][0]
+    assert row["editable"] and "private" not in str(row) and "user_id" not in row
+    path = "company-staff/"+m["id"]
+    payload = dict(target=m["id"],revision=row["revision"],acknowledged=True)
+    assign = dict(role="CREDIT_ANALYST",branch_id=branch["id"])
+    assert post("staff-assign",**payload,assignment=dict(assign,role="COMPANY_OWNER")).status_code==403
+    assert post("staff-assign",**payload,assignment=dict(assign,branch_id=None)).status_code==422
+    branch["is_active"]=False
+    assert post("staff-assign",**payload,assignment=assign).status_code==409
+    branch["is_active"]=True
+    m["updated_at"]="v2"
+    assert post("staff-suspend",**payload).status_code==409
+    m["updated_at"]="v1"
+    assert all(x[0]=="GET" for x in c.seen)
+    c.handlers["PUT",path]=dict(m,role="credit_analyst")
+    assert post("staff-assign",**payload,assignment=assign).status_code==200
+    assert c.seen[-1]==("PUT",path,dict(assign,role="credit_analyst"))
+    c.handlers["PUT",path]=dict(m,role="company_owner_copy",branch_id=None)
+    assert post("staff-assign",**payload,assignment=dict(role="COMPANY_OWNER_COPY",branch_id=None)).status_code==200
+    assert c.seen[-1][2]==dict(role="company_owner_copy",branch_id=None)
+    for active,op in [(False,"staff-suspend"),(True,"staff-restore")]:
+        payload["revision"]=post("admin-staff").json()["rows"][0]["revision"]
+        c.handlers["PUT",path]=dict(m,is_active=active)
+        assert post(op,**payload).status_code==200
+        assert c.seen[-1]==("PUT",path,{"is_active":active})
+        m["is_active"]=active
+
+
+def test_admin_boundaries(desk):
+    c = desk
+    b,m = admin_records(c)
+    def post(op, **data):
+        return c.client.post(BASE+op,json=data)
+    def blocked():
+        row=post("admin-staff").json()["rows"][0]
+        assert not row["editable"]
+        assert post("staff-suspend",target=m["id"],revision=row["revision"],acknowledged=True).status_code==403
+    c.app.state.lending_mode="read"
+    blocked()
+    c.app.state.lending_mode="origination"
+    for c.role in ("COMPANY_OWNER_COPY","BRANCH_MANAGER"):
+        blocked()
+        assert not any(p["assignable"] for p in post("admin-roles").json()["roles"])
+    m["branch_id"]=str(uuid4())
+    assert post("admin-staff").status_code==403
+    c.role="LOAN_OFFICER"
+    assert post("admin-staff").status_code==post("admin-branches").status_code==403
+    assert post("admin-roles").status_code==200
+    c.role="COMPANY_ADMIN"
+    m["branch_id"]=b["id"]
+    row=post("admin-staff").json()["rows"][0]
+    assert post("staff-assign",target=m["id"],revision=row["revision"],acknowledged=True,
+                assignment=dict(role="COMPANY_ADMIN",branch_id=None)).status_code==403
+    for m["role"] in ("company_admin","company_owner_copy","company_owner"):
+        blocked()
+    c.role="COMPANY_OWNER"
+    blocked()
+    m["role"]="loan_officer"
+    m["user_id"]=m["user"]["id"]=str(c.user)
+    blocked()
+    m["company_id"]=str(uuid4())
+    assert post("admin-staff").status_code==403
+    assert all(x[0]=="GET" for x in c.seen)
+
+
+def test_admin_branch(desk):
+    c=desk
+    b,_=admin_records(c)
+    def post(op, **data):
+        return c.client.post(BASE+op,json=data)
+    draft=dict(name=b["name"],district=b["district"])
+    assert post("branch-create",branch=draft).status_code==403
+    assert post("branch-create",branch=dict(draft,is_headquarters=True),acknowledged=True).status_code==422
+    c.handlers["POST","branches/"]=b
+    assert post("branch-create",branch=draft,acknowledged=True).status_code==200
+    assert c.seen[-1][2]["company_id"]==str(c.company)
+    path="branches/"+b["id"]
+    def change(op,**kwargs):
+        rev=post("admin-branches").json()["rows"][0]["revision"]
+        return post(op,target=b["id"],revision=rev,acknowledged=True,**kwargs)
+    c.handlers["PUT",path]=dict(b,town="Hlotse")
+    assert change("branch-edit",branch=dict(draft,town="Hlotse")).status_code==200
+    assert "company_id" not in c.seen[-1][2]
+    b["is_headquarters"]=True
+    assert change("branch-deactivate").status_code==403
+    b["is_headquarters"]=False
+    for active,verb in [(False,"deactivate"),(True,"activate")]:
+        c.handlers["PATCH",path+"/"+verb]=dict(b,is_active=active)
+        assert change("branch-"+verb).status_code==200
+        b["is_active"]=active
+    b["company_id"]=str(uuid4())
+    assert post("admin-branches").status_code==403
+
+
+
+def test_admin_attendance_roles(desk):
+    from backend.app.company_lending import Desk, Command, Denied
+    c = desk
+    b,m = admin_records(c)
+    cfg = c.app.state.staff_login_config
+    actor = cfg.verifier.verify("test-only")
+    cfg.verifier._use_staff_context = True
+    service = Desk(cfg.client,cfg,actor,SimpleNamespace(access_token="test-only"),"origination")
+    matrix = service.run("admin-roles",Command())["roles"]
+    assert {item["role"] for item in matrix if item["assignable"]} == {
+        "COMPANY_ADMIN","COMPANY_OWNER_COPY","BRANCH_MANAGER","LOAN_OFFICER","CREDIT_ANALYST"}
+    row = service.run("admin-staff",Command())["rows"][0]
+    with pytest.raises(Denied):
+        service.run("staff-assign",Command(target=m["id"],revision=row["revision"],acknowledged=True,
+                    assignment=dict(role="FINANCE_OFFICER",branch_id=b["id"])))
+    assert all(x[0]=="GET" for x in c.seen)

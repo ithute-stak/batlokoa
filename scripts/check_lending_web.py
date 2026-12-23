@@ -2,7 +2,7 @@
 import os
 from uuid import uuid4
 from playwright.sync_api import sync_playwright
-from backend.tests.test_company_lending import prepare_journey, setup_desk, WEB, BASE, CSRF_COOKIE
+from backend.tests.test_company_lending import admin_records, prepare_journey, setup_desk, WEB, BASE, CSRF_COOKIE
 
 
 def check_portfolio(page, c, click):
@@ -56,6 +56,36 @@ def check_portfolio(page, c, click):
     page.get_by_text("1 active or defaulted",exact=True).wait_for()
 
 
+def check_administration(page,c,click):
+    original = c.handlers.copy()
+    branch, member = admin_records(c)
+    click("Roles and permissions")
+    page.get_by_text("Company owner copy",exact=True).wait_for()
+    click("Branches")
+    page.get_by_text("North office",exact=True).wait_for()
+    click("Details")
+    click("Edit branch")
+    page.get_by_label("Town",exact=True).fill("Hlotse")
+    click("Review changes")
+    c.handlers["PUT","branches/"+branch["id"]]=dict(branch,town="Hlotse")
+    click("Confirm edit branch")
+    page.locator("dialog").wait_for(state="hidden")
+    click("Staff directory")
+    page.locator("#records").get_by_text("Sample Officer",exact=True).wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    click("Details")
+    click("Change assignment")
+    page.locator('select[name=role]').select_option("CREDIT_ANALYST")
+    click("Review changes")
+    path="company-staff/"+member["id"]
+    c.handlers["PUT",path]=dict(member,role="credit_analyst")
+    click("Confirm change assignment")
+    page.locator("dialog").wait_for(state="hidden")
+    page.locator("#records").get_by_text("Sample Officer",exact=True).wait_for()
+    assert ("PUT",path,dict(role="credit_analyst",branch_id=branch["id"])) in c.seen
+    c.handlers=original
+
+
 def run():
     c=setup_desk()
     prepare_journey(c)
@@ -86,6 +116,7 @@ def run():
             def click(title):
                 page.get_by_role("button",name=title,exact=True).click()
             check_portfolio(page,c,click)
+            check_administration(page,c,click)
             click("Arrears")
             click("Open")
             page.get_by_text("Current repayment schedule").wait_for()

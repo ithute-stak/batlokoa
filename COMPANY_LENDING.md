@@ -100,3 +100,28 @@ Requires LoanHub #974. Use origination mode. Keep payouts, settlement posting an
 5. On an approved loan with a schedule, choose Generate loan agreement. Check terms and download the LoanHub PDF. Repeating the request returns the existing agreement. This does not sign the contract or add a debit mandate.
 
 The gateway uses GET branches/, POST company-clients/assisted-onboarding, GET company-clients/{id}/profile, POST company-clients/{id}/documents, GET company-clients/{id}/files/{file_id}/content and GET/POST origination/applications/{id}/underwriting. Contract generation and download use the existing origination routes.
+
+## Company administration
+
+From Company dashboard, open Branches, Staff directory or Roles and permissions.
+The matrix describes Batlokoa's fixed LoanHub role mappings. Assignable refers to
+the signed-in operator. A supported role still requires a verified active account,
+a valid membership and any applicable branch scope. Attendance sign-in excludes
+finance, treasury and collections assignments.
+
+* A verified company owner can administer branches and supported non-owner memberships.
+  Company administrators can administer branches and branch roles only.
+  Owner Copy can read these directories. Branch managers can read their own branch.
+  Other lending staff can view the role matrix.
+* In origination or full mode, review and confirm branch creation, edits, activation
+  and deactivation, membership suspension or restoration, transfers and role changes.
+  These use LoanHub branches/ and company-staff/ with server-selected tenant and role.
+  Existing records are read again before saving. The revision check detects stale
+  reviews but LoanHub does not provide an atomic conditional write on these routes.
+* Assignments require an active branch for branch roles and no branch for company
+  roles. Self-edits, owner changes, headquarters reassignment or deactivation,
+  global user status changes and deletion are excluded. A membership suspension
+  does not disable the underlying user. Review the directory after an interrupted save.
+* Add staff uses the separately gated owner account creation route. It remains hidden
+  unless explicitly enabled. Created accounts still need independent verification.
+  This release requires no KYC, disbursement, repayment or deployment setting changes.
