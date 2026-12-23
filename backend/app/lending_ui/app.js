@@ -1,6 +1,7 @@
 'use strict';
 const $=s=>document.querySelector(s), modal=$('dialog'), panel=$('article');
 const views={
+ dashboard:['Company dashboard',''],
  loans:['Loan portfolio','loan_reference folio_number status balance maturity_date'],
  overdue:['Arrears','loan_reference status balance maturity_date'],
  clients:['Clients','account_reference full_name status'],
@@ -14,7 +15,7 @@ const money=v=>'M '+Number(v).toLocaleString('en-LS',{minimumFractionDigits:2,ma
 const pretty=s=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 const value=(k,v)=>v==null?'—':amounts.has(k)?money(v):typeof v==='boolean'?(v?'Yes':'No'):Array.isArray(v)?v.join(', '):k==='status'?pretty(v):String(v);
 function el(tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;e.className=cls;return e}
-let access,view='loans',page=0,rows=[],generation=0,posting=false,query='',filter='',serverQuery='';
+let access,view='dashboard',page=0,rows=[],generation=0,posting=false,query='',filter='',serverQuery='';
 function message(e){
  const node=modal.open?$('#alert'):$('#notice');node.classList.add('error');node.textContent=e.message||'Unable to contact LoanHub.';
 }
@@ -24,7 +25,7 @@ function button(title,action,cls=''){
  try{await action()}catch(e){message(e)}finally{b.disabled=false}
  };return b
 }
-function expire(){generation++;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;$('#scope').textContent='Sign in again through Staff home'}
+function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;$('#scope').textContent='Sign in again through Staff home'}
 let initialProof;
 function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
 setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
@@ -89,10 +90,7 @@ function draw(){
  const metrics=$('#metrics');metrics.replaceChildren();
  function metric(label,val){const d=el('div','','metric');d.append(el('small',label),el('b',val));metrics.append(d)}
  metric('Records shown',data.length);
- if(['loans','overdue'].includes(view)){
- const sum=k=>money(data.reduce((n,r)=>n+Math.round(Number(r[k])*100),0)/100);
- metric('Outstanding on page',sum('balance'));metric('Paid on page',sum('amount_paid'));metric('Overdue on page',data.filter(r=>r.is_overdue).length)
- }else if(view==='applications'){metric('Drafts shown',data.filter(r=>r.status==='draft').length);metric('Awaiting review',data.filter(r=>r.status==='submitted').length)}
+ if(view==='applications'){metric('Drafts shown',data.filter(r=>r.status==='draft').length);metric('Awaiting review',data.filter(r=>r.status==='submitted').length)}
  $('#records').replaceChildren(data.length?table(data,views[view][1],row=>button('Open',()=>openRow(row))):el('p','No matching records on this page.'));
 }
 async function load(){
@@ -102,9 +100,10 @@ async function load(){
  rows=[];$('#notice').className='';$('#notice').textContent='Loading…';
  $('h1').textContent=views[view][0];
  for(const n of $('nav').children)n.classList.toggle('active',n.dataset.view===view);
+ if(['dashboard','loans','overdue'].includes(view))return loadPortfolio(gen);
  if(view==='reports'){reports();return}
- const data=await call(view==='overdue'?'loans':view,{page,search:serverQuery});if(gen!==generation)return;
- rows=data.rows.filter(r=>view!=='overdue'||r.is_overdue);
+ const data=await call(view,{page,search:serverQuery});if(gen!==generation)return;
+ rows=data.rows;
  const search=el('input');search.type='search';search.placeholder=view==='clients'?'Name or account reference':'Filter records';search.value=view==='clients'?serverQuery:query;search.ariaLabel=search.placeholder;
  const tool=$('#toolbar');tool.append(search);
  if(view==='clients'){
@@ -116,13 +115,9 @@ async function load(){
   ['name','Product name'],select('choice','Calculation method',['micro_loan','simple_interest','flat_rate','compound_interest','reducing_balance','daily_accrual_reducing']),
   ['min_amount','Minimum amount','number'],['max_amount','Maximum amount','number'],['min_term_months','Minimum months','number'],['max_term_months','Maximum months','number'],
   ['interest_rate_percent','Interest rate (%)','number'],['processing_fee','Processing fee (LSL)','number']]),'primary'));
- if(view==='loans')tool.append(button('Find exact reference',async()=>{
- const reference=search.value.trim();if(!reference)throw Error('Enter a full loan reference.');
- const result=await call('reference',{search:reference});await openRow(result,true)
- }));
  const states=[...new Set(rows.map(r=>r.status).filter(Boolean))];
  if(states.length){const select=el('select');select.ariaLabel='Filter status';select.add(new Option('All statuses',''));for(const s of states)select.add(new Option(pretty(s),s));select.value=states.includes(filter)?filter:'';filter=select.value;select.onchange=()=>{filter=select.value;draw()};tool.append(select)}else filter='';
- const pages=['loans','overdue','products'].includes(view);
+ const pages=view==='products';
  $('#notice').textContent=pages?'Page '+(page+1)+' · Metrics reflect the displayed records only.':data.at_limit?'LoanHub result limit reached. Some records may be omitted.':'';
  if(pages){if(page)$('footer').append(button('Previous',()=>{page--;filter=query='';return load()}));if(data.at_limit)$('footer').append(button('Next page',()=>{page++;filter=query='';return load()}))}
  draw()
@@ -353,8 +348,8 @@ async function start(){
  $('#scope').textContent=pretty(access.role.toLowerCase())+' · '+(access.wide?'All branches':'Assigned branch')+(!access.write&&!access.cash?' · Read only':'');
  for(const [k,[title]] of Object.entries(views)){
  if(k==='contracts'&&!access.wide)continue;
- if(!access.lender&&!['loans','overdue','reports'].includes(k))continue;
- const b=button(title,()=>{view=k;page=0;query=filter=serverQuery='';return load()});b.dataset.view=k;$('nav').append(b)
+ if(!access.lender&&!['dashboard','loans','overdue','reports'].includes(k))continue;
+ const b=button(title,()=>{view=k;page=0;query=filter=serverQuery='';portfolioFilters=null;return load()});b.dataset.view=k;$('nav').append(b)
  }
  await load()
 }

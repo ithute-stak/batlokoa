@@ -1,7 +1,59 @@
 """Run from the repository root with python -m scripts.check_lending_web. No live network."""
 import os
+from uuid import uuid4
 from playwright.sync_api import sync_playwright
 from backend.tests.test_company_lending import prepare_journey, setup_desk, WEB, BASE, CSRF_COOKIE
+
+
+def check_portfolio(page, c, click):
+    second = str(uuid4())
+    directory = c.handlers["GET","branches/"]
+    directory.append(dict(directory[0],id=second,name="North"))
+    c.handlers["GET","company-staff/"] = [dict(**c.scope,id=str(uuid4()),role="company_owner",
+        is_active=True,user={"is_active":True})]
+    c.handlers["GET","credit-committee/cases"] = []
+    loans = [dict(c.loan, id=str(uuid4()), loan_reference=f"SAMPLE-{i:03}", balance="0.01",
+                  is_overdue=False, installments=[]) for i in range(100)]
+    loans.append(dict(c.loan,branch_id=second,folio_number="=danger",risk_level="high",origination_channel="direct"))
+    def batch(params):
+        offset = int(params["skip"])
+        assert params["limit"] == "100"
+        return loans[offset:offset+100]
+    c.handlers["GET","loans/"] = batch
+    page.goto(WEB+BASE+"index.html")
+    page.get_by_text("M 126.56",exact=True).wait_for()
+    page.get_by_text("Company owner · 1 / 1",exact=True).wait_for()
+    page.get_by_text("Draft · 1",exact=True).wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.get_by_label("Filter branch").select_option(label="North")
+    click("View portfolio")
+    assert page.locator("#records tbody tr").count()==1
+    with page.expect_download() as exported:
+        click("Export CSV")
+    csv = exported.value.path().read_text()
+    assert "TEST-0001" in csv and "'=danger" in csv and "SAMPLE-" not in csv
+    click("Reset filters")
+    assert page.locator("#records tbody tr").count()==25
+    page.get_by_label("Filter risk").select_option("high")
+    page.get_by_label("Filter channel").select_option("direct")
+    assert page.locator("#records tbody tr").count()==1
+    click("Reset filters")
+    page.get_by_label("Loan reference or folio").fill("TEST-0001")
+    assert page.locator("#records tbody tr").count()==1
+    click("Refresh")
+    page.get_by_text("1–1 of 1",exact=True).wait_for()
+    click("Open")
+    page.get_by_text("Current repayment schedule").wait_for()
+    assert not page.get_by_role("button",name="Record repayment").count()
+    click("Close")
+    c.handlers["GET","loans/"] = loans[:100]
+    click("Refresh")
+    page.get_by_text("Records changed while loading.",exact=False).wait_for()
+    assert not page.locator("#metrics .metric").count()
+    c.handlers["GET","loans/"] = [c.loan]
+    directory.pop()
+    click("Company dashboard")
+    page.get_by_text("1 active or defaulted",exact=True).wait_for()
 
 
 def run():
@@ -30,9 +82,10 @@ def run():
                         ("x-csrf-token","origin","x-account-reference","sec-fetch-site","content-type")})
                 route.fulfill(status=response.status_code,headers=dict(response.headers),body=response.content)
             page.route("**/*",handle)
-            page.goto(WEB+BASE+"index.html")
+
             def click(title):
                 page.get_by_role("button",name=title,exact=True).click()
+            check_portfolio(page,c,click)
             click("Arrears")
             click("Open")
             page.get_by_text("Current repayment schedule").wait_for()
@@ -122,7 +175,7 @@ def run():
             click("Close")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             assert not errors, errors
-            print("PASS",width,"registration, documents, KYC, draft, score, submission and agreement PDF")
+            print("PASS",width,"dashboard, portfolio, filters, export, registration, documents, KYC, draft, score, submission and agreement PDF")
             page.close()
         browser.close()
 
