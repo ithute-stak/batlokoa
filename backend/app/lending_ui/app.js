@@ -59,6 +59,10 @@ async function call(op,payload={},pdf=false,retry=true){
  const headers={'Content-Type':file?file.type:'application/json','X-CSRF-Token':decodeURIComponent(proof)};
  if(file)headers['X-Account-Reference']=payload.confirm;
  const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
+ if(requested===generation && op.endsWith('-overview')){
+   const ref=res.headers.get('X-Batlokoa-Request');
+   if(ref)$('#receipt').textContent='Gateway '+res.status+' · Ref '+ref;
+ }
  if(res.status===429 && retry && op.endsWith('-overview') && requested===generation){
    const seconds=Number(res.headers.get('Retry-After')||60);
    if(Number.isInteger(seconds)&&seconds>0&&seconds<=90){
@@ -128,6 +132,7 @@ function draw(){
 async function load(initial=null){
  if(!access||posting)return;
  const gen=++generation;
+ if(!initial)$('#receipt').textContent='';
  for(const k of ['#records','#toolbar','#metrics','footer'])$(k).replaceChildren();
  rows=[];$('#notice').className='';$('#notice').textContent='Loading…';
  $('h1').textContent=views[view][0];
@@ -402,6 +407,14 @@ async function start(){
  applyAccess(data.access);
  await load(data)
 }
-$('#reload').onclick=()=>{if(access)load().catch(message);else location.reload()};
+const reloadButton=$('#reload');
+async function refreshView(){
+ if(posting||modal.open||reloadButton.disabled)return;
+ if(!access){location.reload();return}
+ reloadButton.disabled=true;
+ try{await load()}catch(e){message(e)}finally{reloadButton.disabled=false}
+}
+reloadButton.onclick=refreshView;
+if(hostFrame)hostFrame.addEventListener('batlokoa-refresh',refreshView);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 start().catch(message)

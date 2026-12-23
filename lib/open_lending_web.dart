@@ -25,6 +25,32 @@ class LendingPanel {
     onChange();
   }
 
+  // Only remember the tab. The shell is mounted after staff session validation.
+  static const _key = 'batlokoa.staff.loans';
+  bool get restore {
+    try {
+      return web.window.sessionStorage.getItem(_key) == 'open';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void remember(bool open) {
+    try {
+      if (open) {
+        web.window.sessionStorage.setItem(_key, 'open');
+      } else {
+        web.window.sessionStorage.removeItem(_key);
+      }
+    } catch (_) {
+      // Storage may be restricted. In-page navigation still works.
+    }
+  }
+
+  void refresh() {
+    _frame?.dispatchEvent(web.Event('batlokoa-refresh'));
+  }
+
   void navigate(String page) {
     if (!pages.contains(page)) return;
     final frame = _frame;

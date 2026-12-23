@@ -1,4 +1,5 @@
 """Staff-only LoanHub facade. No arbitrary URLs, forwarded credentials or tenant hints."""
+import logging
 import hashlib
 import json
 import re
@@ -835,7 +836,19 @@ async def upload_document(request: Request, account: UUID, category: str):
 
 @router.post("/{op}")
 def command(op: str, request: Request, q: Command):
-    return _dispatch(op, request, q)
+    if op not in OVERVIEWS:
+        return _dispatch(op, request, q)
+    reference = secrets.token_hex(8)
+    status = 500
+    try:
+        response = _dispatch(op, request, q)
+        status = response.status_code
+        response.headers["X-Batlokoa-Request"] = reference
+        return response
+    finally:
+        logging.getLogger("uvicorn.error").info(
+            "lending overview=%s status=%s reference=%s", op, status, reference
+        )
 
 
 def _dispatch(op, request, q, upload=None):

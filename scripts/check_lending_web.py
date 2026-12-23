@@ -164,6 +164,31 @@ def check_panel(browser, width, flutter=False):
     assert reads.count("branch-overview") == reads.count("portfolio-overview") == 1
     assert not set(reads).intersection({"access","portfolio","staff-coverage","branch-directory","admin-roles"})
     if flutter:
+        page.reload()
+        frame.get_by_role("heading",name="Company dashboard",exact=True).wait_for()
+        page.locator("flt-semantics-placeholder").evaluate("el=>el.click()")
+    else:
+        go("dashboard")
+    receipt = frame.locator("#receipt")
+    receipt.get_by_text("Gateway 200").wait_for()
+    before = receipt.inner_text()
+    with page.expect_response(lambda r: r.url.endswith("/dashboard-overview")) as refreshed:
+        if flutter:
+            page.get_by_text("Loans",exact=True).first.click()
+        else:
+            page.locator("iframe").evaluate("f=>f.dispatchEvent(new Event('batlokoa-refresh'))")
+    ref = refreshed.value.headers["x-batlokoa-request"]
+    assert len(ref)==16 and ref not in before
+    receipt.get_by_text(ref).wait_for()
+    for section,endpoint in [("loans","portfolio"),("admin-branches","branch"),
+                             ("admin-staff","staff"),("admin-roles","role")]:
+        go(section)
+        receipt.get_by_text("Gateway 200").wait_for()
+        with page.expect_response(lambda r: r.url.endswith("/"+endpoint+"-overview")) as response:
+            frame.locator("#reload").click()
+        receipt.get_by_text(response.value.headers["x-batlokoa-request"]).wait_for()
+    assert not errors and not logins, (errors,logins)
+    if flutter:
         page.get_by_text("Home",exact=True).first.click()
         page.locator("iframe").wait_for(state="detached")
     else:
