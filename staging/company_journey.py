@@ -92,7 +92,7 @@ def run():
     app.include_router(staff_login_routes.router)
     app.include_router(company_lending.router)
     verifier=LoanHubStaffVerifier(origin=HUB,public_key=PUBLIC_KEY,batlokoa_company_id=company,
-                                  client=api,company_lending=True)
+                                  client=api,company_lending=True,use_staff_context=True)
     app.state.staff_login_config=StaffLoginConfig(WEB,HUB,verifier,StagingStaffSessionStore(),api)
     app.state.lending_mode="origination"
     with TestClient(app,base_url=WEB,headers={"origin":WEB,"sec-fetch-site":"same-origin"}) as client:
@@ -106,6 +106,17 @@ def run():
             return res.json()
 
         assert call("access")["wide"]
+        with SessionLocal() as db:
+            db.query(User).filter_by(phone="50000010").one().is_verified=False
+            db.commit()
+        for op in ("access","verify-kyc","issue-access"):
+            assert call(op,403)=={"code":"STAFF_IDENTITY_UNVERIFIED"}
+        with SessionLocal() as db:
+            assert not db.query(BorrowerKYCProfile).count()
+            db.query(User).filter_by(phone="50000010").one().is_verified=True
+            db.commit()
+        assert call("access")["wide"]
+        print("PASS: attendance session retained, unverified manager denied KYC and activation")
         person,=call("clients",search="Test")["rows"]
         branch_row,=call("branches")["rows"]
         registration=dict(branch_id=branch_row["id"],national_id="000000000019",first_name="Demo",
@@ -214,6 +225,20 @@ def run():
             db.commit()
         print("PASS: risk flags, expiry, profile preservation and cross-company isolation")
         print("PASS: manager KYC verification, audit, incomplete checks and replay rejection")
+        # This account has no KYC row yet. Exercise the insert and a separate read.
+        fresh=call("kyc",target=created["id"])
+        assert fresh["status"]=="not_started" and fresh["revision"].endswith("/new")
+        request=dict(checks,target=created["id"],confirm=created["account_reference"],
+                     revision=fresh["revision"],evidence="SYNTHETIC-FIRST-SAVE")
+        saved=call("verify-kyc",**request)
+        confirmed=call("kyc",target=created["id"])
+        assert saved==confirmed and confirmed["status"]=="verified" and confirmed["reviewed_at"]
+        assert confirmed["revision"]!=fresh["revision"]
+        call("verify-kyc",409,**request)
+        with SessionLocal() as db:
+            events=db.query(AuditLog).filter_by(action="company_client.kyc_verified",company_id=company).all()
+            assert sum(e.event_data["client_id"]==created["id"] for e in events)==1
+        print("PASS: first KYC insert, independent read, audit and replay rejection")
         assert call("submit",**args)["status"]=="submitted"
         assert call("review",note="Reviewed by the test branch",**args)["status"]=="under_review"
         assert call("applications")["rows"][0]["id"]==draft["id"]

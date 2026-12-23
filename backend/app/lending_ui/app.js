@@ -37,6 +37,19 @@ async function call(op,payload={},pdf=false){
  if(file)headers['X-Account-Reference']=payload.confirm;
  const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
  if(res.status===401)expire();
+ if(res.status===403){
+ const reason=await res.json().catch(()=>null);
+ if(reason?.code==='STAFF_IDENTITY_UNVERIFIED'){
+ expire();
+ $('#scope').textContent='Staff verification required';
+ throw Error('LoanHub requires verification of your staff account before you can use lending. Contact your LoanHub platform administrator.');
+ }
+ }
+ if(op==='verify-kyc'){
+ if(res.status===409)throw Error('The record changed or is ineligible. Reopen KYC review and check the current status.');
+ if(res.status===422)throw Error('Check the evidence reference and all four verification checks.');
+ if(res.status===403)throw Error('An authorised company manager must verify this account. Check your role and branch.');
+ }
  if(res.status===409&&op==='score')throw Error('Refresh the review and check consent, product, active policy and a fresh Experian report for this application.');
  if(res.status===409&&op==='register')throw Error('Check the directory for an existing national ID or phone number before trying again.');
  if(!res.ok)throw Error(({413:'File exceeds 5 MiB.',415:'Choose a PDF, PNG or JPEG.',401:'Session expired. Return to Staff home.',403:'Access denied for this role, branch or session.',404:'Record unavailable.',409:'LoanHub blocked this action. Refresh and check policy requirements.',422:'Check the amount, dates, reference and required fields.',429:'Please wait before trying again.',503:'Lending is unavailable for this deployment or session.'})[res.status]||'LoanHub did not confirm this request.');
@@ -177,6 +190,7 @@ function form(title,row,op,fields,extra={}){
  input.required=k!=='employer_name'&&!(op==='contract'&&k==='name');input.name=k;const l=el('label',label);l.append(input);box.append(l);inputs[k]=input
  }
  const data={target:row.id,confirm:ref,...extra};
+ if(op==='verify-kyc')box.prepend(el('p','Review opens a confirmation screen. Select Confirm · Verify KYC there to save this verification.'));
  show(title,summary,box,controls(button('Review',async()=>{
  for(const [k,input] of Object.entries(inputs)){
  if(!input.reportValidity())return;
@@ -207,6 +221,14 @@ function form(title,row,op,fields,extra={}){
  payload={registration,acknowledged}
  }
  const result=await call(op,payload);
+ if(op==='verify-kyc'){
+ const saved=await call('kyc',{target:row.id});
+ if(!verified(saved)||!saved.revision||saved.revision!==result.revision||saved.revision===data.revision){
+ throw Error('LoanHub could not confirm the saved verification. Reopen KYC review before trying again.');
+ }
+ show('KYC saved',el('p','Verified account '+ref),details(saved),activationAction(row));
+ return;
+ }
  const items=[details(result)];
  if(op==='issue-access')items.push(el('p','Give this code privately to the verified customer in person. It expires in 10 minutes. Close this window after handover.'));
  if(op==='contract')items.push(controls(button('Download agreement PDF',()=>call('contract-pdf',{target:result.id},true),'primary')));
@@ -214,7 +236,8 @@ function form(title,row,op,fields,extra={}){
  if(op==='score')items.push(el('p','This advisory assessment does not approve or disburse a loan.'));
  show('LoanHub response',...items);
  }catch(e){
- if(access)show('Check the record',el('p',e.message),el('p','If submission was interrupted, verify the record before trying again.'));
+ if(access&&op==='verify-kyc')show('KYC save unconfirmed',el('p',ref),el('p',e.message),el('p','Check the current record before resubmitting.'),controls(button('Reopen client',()=>openRow(row))));
+ else if(access)show('Check the record',el('p',e.message),el('p','If submission was interrupted, verify the record before trying again.'));
  else message(e)
  }finally{posting=false;$('#close').disabled=false;load().catch(message)}
  },'primary');
@@ -224,6 +247,13 @@ function form(title,row,op,fields,extra={}){
 const amount=['amount','Amount (LSL)','number'],reason=['note','Reason or review notes','textarea'];
 const evidence=['evidence','Cash evidence reference'];
 const select=(k,title,values)=>[k,title,'select',values.map(x=>[x,pretty(x)])];
+function verified(review){
+ return review.status==='verified'&&review.identity_verified===true&&review.address_verified===true&&review.phone_verified===true&&!!review.reviewed_at
+}
+function activationAction(r){
+ return controls(button('Issue activation code',()=>form('Activate customer access',r,'issue-access',[
+ ['acknowledged','I verified this customer in person and checked their registered phone and current KYC','checkbox']])))
+}
 async function openRow(r,fromClient=false){
  const view=fromClient?'loans':document.querySelector('nav .active').dataset.view;
  const a=access, target=r.id, actions=controls(), children=[details(r),actions];
@@ -235,10 +265,14 @@ async function openRow(r,fromClient=false){
  if(view==='clients'&&r.status==='active')add('KYC review',async()=>{
  const review=await call('kyc',{target});
  const items=[details(r),details(review)];
- if(review.eligible===true&&a.verify_kyc){
+ if(verified(review)){
+ if(a.verify_kyc)items.push(activationAction(r))
+ }else if(review.status==='verified'){
+ items.push(el('p','The KYC record is incomplete. Request a compliance review before activation.'))
+ }else if(review.eligible===true&&a.verify_kyc){
  items.push(el('p','Verify only after checking the supporting records. Enter the case reference without personal details.'),
  controls(button('Record verification',()=>form('Verify KYC',r,'verify-kyc',[
- ['evidence','Evidence reference (4–120 characters)'],
+ ['evidence','Evidence reference (4–120 characters, e.g. CASE-1234)'],
  ['identity_verified','I checked identity documents','checkbox'],
  ['address_verified','I confirmed the current address','checkbox'],
  ['phone_verified','I confirmed the phone number','checkbox'],
@@ -248,8 +282,6 @@ async function openRow(r,fromClient=false){
  show('KYC · '+r.full_name,...items)
  });
  if(view==='clients'&&a.verify_kyc){
- add('Issue activation code',()=>form('Activate customer access',r,'issue-access',[
- ['acknowledged','I verified this customer in person and checked their registered phone and current KYC','checkbox']]));
  add('Revoke portal access',()=>form('Revoke portal access',r,'revoke-access',[
  ['acknowledged','Disable customer access and outstanding codes. Recovery requires review.','checkbox']]));
  }
